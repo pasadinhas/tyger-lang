@@ -80,34 +80,110 @@ static void usage(void) {
 }
 
 // ---------------------------------------------------------------------------
+// Diagnostic printer — emits Rust-style error output:
+//
+//   error: undefined symbol 'foo'
+//    --> examples/test.ty:3:10
+//     |
+//   3 |     let x = foo + 1;
+//     |             ^^^ undefined symbol 'foo'
+//
+// Error messages are expected to start with "[line:col:len] message".
+// Falls back to printing the raw message if no location prefix is found.
+// ---------------------------------------------------------------------------
+
+static void print_diagnostic(const char *tag, const char *filepath,
+                              const char *source, const char *msg) {
+    unsigned int line = 0, col = 0, span = 0;
+    const char *body = msg;
+
+    if (msg[0] == '[') {
+        const char *p = msg + 1;
+        char *end = NULL;
+        unsigned long l = strtoul(p, &end, 10);
+        if (end && *end == ':') {
+            char *end2 = NULL;
+            unsigned long c = strtoul(end + 1, &end2, 10);
+            if (end2 && *end2 == ':') {
+                char *end3 = NULL;
+                unsigned long s = strtoul(end2 + 1, &end3, 10);
+                if (end3 && *end3 == ']') {
+                    line = (unsigned int)l;
+                    col  = (unsigned int)c;
+                    span = (unsigned int)(s > 0 ? s : 1);
+                    body = end3 + 1;
+                    while (*body == ' ') body++;
+                }
+            }
+        }
+    }
+
+    // Line 1: "error: message"
+    fprintf(stderr, "%s error: %s\n", tag, body);
+
+    if (!source || line == 0) return;
+
+    // Compute gutter width from the line number's digit count
+    char line_num_buf[16];
+    int gw = snprintf(line_num_buf, sizeof(line_num_buf), "%u", line);
+
+    // Line 2: " --> filepath:line:col"
+    fprintf(stderr, "%*s--> %s:%u:%u\n", gw, "", filepath, line, col);
+
+    // Line 3: empty gutter " |"
+    fprintf(stderr, "%*s |\n", gw, "");
+
+    // Walk source to find the start of the requested line
+    const char *line_start = source;
+    for (unsigned int cur = 1; cur < line; cur++) {
+        while (*line_start && *line_start != '\n') line_start++;
+        if (*line_start == '\n') line_start++;
+    }
+    const char *line_end = line_start;
+    while (*line_end && *line_end != '\n') line_end++;
+
+    // Line 4: "N | <source line>"
+    fprintf(stderr, "%u | ", line);
+    fwrite(line_start, 1, (size_t)(line_end - line_start), stderr);
+    fputc('\n', stderr);
+
+    // Line 5: "  |   ^^^..."  — caret spanning `span` characters
+    fprintf(stderr, "%*s | ", gw, "");
+    unsigned int pad = (col > 0) ? col - 1 : 0;
+    for (unsigned int i = 0; i < pad; i++) fputc(' ', stderr);
+    for (unsigned int i = 0; i < span; i++) fputc('^', stderr);
+    fputc('\n', stderr);
+}
+
+// ---------------------------------------------------------------------------
 // Pipeline helpers
 // ---------------------------------------------------------------------------
 
 // Run lex and return token list. Returns false on error.
-static bool do_lex(const char *source, Arena *arena, LexResult *out) {
+static bool do_lex(const char *filepath, const char *source, Arena *arena, LexResult *out) {
     *out = lex(sv_from_cstr(source), arena);
     if (out->error) {
-        fprintf(stderr, "tygerc: lex error: %s\n", out->error);
+        print_diagnostic("lex", filepath, source, out->error);
         return false;
     }
     return true;
 }
 
 // Run parse on an already-lexed token list. Returns false on error.
-static bool do_parse(LexResult *lr, Arena *arena, ParseResult *out) {
+static bool do_parse(LexResult *lr, const char *filepath, const char *source, Arena *arena, ParseResult *out) {
     *out = parse(&lr->tokens, arena);
     if (out->error) {
-        fprintf(stderr, "tygerc: parse error: %s\n", out->error);
+        print_diagnostic("parse", filepath, source, out->error);
         return false;
     }
     return true;
 }
 
 // Run typechecker on an already-parsed program. Returns false on error.
-static bool do_typecheck(ParseResult *pr, Arena *arena, Context *ctx) {
+static bool do_typecheck(ParseResult *pr, const char *filepath, const char *source, Arena *arena, Context *ctx) {
     context_init(ctx, arena);
     if (!typecheck((Node *)pr->program, ctx)) {
-        fprintf(stderr, "tygerc: type error: %s\n", ctx->errbuf);
+        print_diagnostic("type", filepath, source, ctx->errbuf);
         return false;
     }
     return true;
@@ -122,7 +198,7 @@ static int mode_lex(const char *source_path, Arena *arena) {
     if (!source) return 1;
 
     LexResult lr;
-    if (!do_lex(source, arena, &lr)) return 1;
+    if (!do_lex(source_path, source, arena, &lr)) return 1;
 
     for (size_t i = 0; i < lr.tokens.len; i++) {
         Token *t = &lr.tokens.data[i];
@@ -143,10 +219,10 @@ static int mode_parse(const char *source_path, Arena *arena) {
     if (!source) return 1;
 
     LexResult lr;
-    if (!do_lex(source, arena, &lr)) return 1;
+    if (!do_lex(source_path, source, arena, &lr)) return 1;
 
     ParseResult pr;
-    if (!do_parse(&lr, arena, &pr)) return 1;
+    if (!do_parse(&lr, source_path, source, arena, &pr)) return 1;
 
     // Use the existing debug printer; allocate a generous buffer on the arena.
     const int BUF_SIZE = 1 << 20; // 1 MiB
@@ -165,13 +241,13 @@ static int mode_typecheck(const char *source_path, Arena *arena) {
     if (!source) return 1;
 
     LexResult lr;
-    if (!do_lex(source, arena, &lr)) return 1;
+    if (!do_lex(source_path, source, arena, &lr)) return 1;
 
     ParseResult pr;
-    if (!do_parse(&lr, arena, &pr)) return 1;
+    if (!do_parse(&lr, source_path, source, arena, &pr)) return 1;
 
     Context ctx;
-    if (!do_typecheck(&pr, arena, &ctx)) return 1;
+    if (!do_typecheck(&pr, source_path, source, arena, &ctx)) return 1;
 
     // Annotate type info in the output by using the existing printer.
     // The AST printer doesn't show types yet; print the tree then confirm success.
@@ -192,13 +268,13 @@ static int mode_llvm(const char *source_path, Arena *arena) {
     if (!source) return 1;
 
     LexResult lr;
-    if (!do_lex(source, arena, &lr)) return 1;
+    if (!do_lex(source_path, source, arena, &lr)) return 1;
 
     ParseResult pr;
-    if (!do_parse(&lr, arena, &pr)) return 1;
+    if (!do_parse(&lr, source_path, source, arena, &pr)) return 1;
 
     Context ctx;
-    if (!do_typecheck(&pr, arena, &ctx)) return 1;
+    if (!do_typecheck(&pr, source_path, source, arena, &ctx)) return 1;
 
     // Write IR to a temp file, then cat it to stdout.
     // (The codegen API writes to a file; we use a temp path under /tmp.)
@@ -236,13 +312,13 @@ static int mode_compile(const char *source_path, const char *output_path, Arena 
     if (!source) return 1;
 
     LexResult lr;
-    if (!do_lex(source, arena, &lr)) return 1;
+    if (!do_lex(source_path, source, arena, &lr)) return 1;
 
     ParseResult pr;
-    if (!do_parse(&lr, arena, &pr)) return 1;
+    if (!do_parse(&lr, source_path, source, arena, &pr)) return 1;
 
     Context ctx;
-    if (!do_typecheck(&pr, arena, &ctx)) return 1;
+    if (!do_typecheck(&pr, source_path, source, arena, &ctx)) return 1;
 
     // Derive paths
     char stem[512];

@@ -36,9 +36,12 @@ static inline bool parser_match(Parser *p, TokenType type) {
 static Token *parser_expect(Parser *p, TokenType type, const char *msg) {
     if (!parser_match(p, type)) {
         Token *got = parser_peek(p, 0);
+        // span = length of the unexpected token's text (at least 1)
+        size_t span = got->value.len > 0 ? got->value.len : 1;
         snprintf(p->errbuf, sizeof(p->errbuf),
-                 "%s (got '%s' at line %u, col %u)",
-                 msg, token_type_name(got->type), got->loc.line, got->loc.col);
+                 "[%u:%u:%zu] %s (got '%s')",
+                 got->loc.line, got->loc.col, span,
+                 msg, token_type_name(got->type));
         return NULL;
     }
     return parser_eat(p);
@@ -76,9 +79,10 @@ static bool parse_params(Parser *p, ParamList *out, bool is_extern, bool *out_va
             if (out_variadic) *out_variadic = true;
             if (!parser_match(p, TK_RPAREN)) {
                 Token *got = parser_peek(p, 0);
+                size_t span = got->value.len > 0 ? got->value.len : 1;
                 snprintf(p->errbuf, sizeof(p->errbuf),
-                         "'...' must be the last parameter (got '%s' at line %u, col %u)",
-                         token_type_name(got->type), got->loc.line, got->loc.col);
+                         "[%u:%u:%zu] '...' must be the last parameter (got '%s')",
+                         got->loc.line, got->loc.col, span, token_type_name(got->type));
                 return false;
             }
             break;
@@ -443,9 +447,10 @@ static Node *parse_primary(Parser *p) {
             return inner;
         }
         default: {
+            size_t span = cur->value.len > 0 ? cur->value.len : 1;
             snprintf(p->errbuf, sizeof(p->errbuf),
-                     "unexpected token '%s' at line %u, col %u",
-                     token_type_name(cur->type), cur->loc.line, cur->loc.col);
+                     "[%u:%u:%zu] unexpected token '%s'",
+                     cur->loc.line, cur->loc.col, span, token_type_name(cur->type));
             return NULL;
         }
     }
@@ -480,7 +485,7 @@ static Node *parse_postfix(Parser *p) {
 
             if (trailing_comma) {
                 snprintf(p->errbuf, sizeof(p->errbuf),
-                         "trailing comma in argument list at line %u, col %u",
+                         "[%u:%u:1] trailing comma in argument list",
                          lparen->loc.line, lparen->loc.col);
                 return NULL;
             }

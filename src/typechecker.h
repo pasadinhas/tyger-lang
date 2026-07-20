@@ -37,6 +37,7 @@ typedef struct {
     int             loop_depth;  // incremented inside each while loop
     Arena          *arena;
     char            errbuf[512];
+    uint32_t        errlen;      // span width (in characters) of the offending token
 } Context;
 
 // ---------------------------------------------------------------------------

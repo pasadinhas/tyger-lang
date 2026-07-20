@@ -12,6 +12,7 @@ void context_init(Context *ctx, Arena *arena) {
     ctx->loop_depth = 0;
     ctx->arena    = arena;
     ctx->errbuf[0] = '\0';
+    ctx->errlen    = 0;
 
     // Push the global scope
     Scope global;
@@ -33,13 +34,14 @@ static void pop_scope(Context *ctx) {
 }
 
 // Declare a symbol in the innermost scope. Returns false if already declared.
-static bool scope_declare(Context *ctx, SV name, Type *type, bool mutable_) {
+static bool scope_declare(Context *ctx, SV name, Type *type, bool mutable_, Loc loc) {
     Scope *top = &ctx->scopes.data[ctx->scopes.len - 1];
     for (size_t i = 0; i < top->symbols.len; i++) {
         if (sv_eq(top->symbols.data[i].name, name)) {
             snprintf(ctx->errbuf, sizeof(ctx->errbuf),
-                     "'" SV_FMT "' is already declared in this scope",
-                     SV_ARG(name));
+                     "[%u:%u:%u] '" SV_FMT "' is already declared in this scope",
+                     loc.line, loc.col, (uint32_t)name.len, SV_ARG(name));
+            ctx->errlen = (uint32_t)name.len;
             return false;
         }
     }
@@ -109,16 +111,37 @@ static Type *resolve_type(Context *ctx, SV name) {
 // Error helper
 // ---------------------------------------------------------------------------
 
-#define TC_ERR(ctx, loc, fmt, ...) \
+#define TC_ERR(ctx, loc, len, fmt, ...) \
     do { \
         snprintf((ctx)->errbuf, sizeof((ctx)->errbuf), \
-                 "[%u:%u] " fmt, (loc).line, (loc).col, ##__VA_ARGS__); \
+                 "[%u:%u:%u] " fmt, (loc).line, (loc).col, (uint32_t)(len), ##__VA_ARGS__); \
+        (ctx)->errlen = (uint32_t)(len); \
         return false; \
     } while (0)
 
 // ---------------------------------------------------------------------------
 // Individual node typecheckers
 // ---------------------------------------------------------------------------
+
+// Best-effort span width for a node — used to size the ^^^ underline.
+// For simple leaf nodes we know the exact width; for compound expressions
+// we fall back to 1 (first character) since we only store the start Loc.
+static uint32_t node_span(const Node *node) {
+    if (!node) return 1;
+    switch (node->kind) {
+        case NK_IDENTIFIER:
+            return (uint32_t)((const AstIdentifier *)node)->name.len;
+        case NK_NUMERIC_LITERAL:
+            return (uint32_t)((const AstNumericLiteral *)node)->raw.len;
+        case NK_STRING_LITERAL:
+            // include the surrounding quotes in the underline
+            return (uint32_t)((const AstStringLiteral *)node)->value.len + 2;
+        case NK_BOOLEAN_LITERAL:
+            return ((const AstBooleanLiteral *)node)->value ? 4 : 5; // "true" / "false"
+        default:
+            return 1;
+    }
+}
 
 static bool tc_program(AstProgram *node, Context *ctx) {
     static_assert(NK_COUNT == 20, "tc_program: NodeKind changed");
@@ -135,7 +158,7 @@ static bool tc_program(AstProgram *node, Context *ctx) {
             for (size_t f = 0; f < sd->fields.len; f++) {
                 StructField *sf = &sd->fields.data[f];
                 Type *ft = resolve_type(ctx, sf->type_name);
-                if (!ft) TC_ERR(ctx, sf->loc,
+                if (!ft) TC_ERR(ctx, sf->loc, sf->type_name.len,
                                 "unknown field type '" SV_FMT "'", SV_ARG(sf->type_name));
                 StructTypeField stf;
                 stf.name = sf->name;
@@ -144,13 +167,13 @@ static bool tc_program(AstProgram *node, Context *ctx) {
             }
             Type *struct_type = make_struct_type(ctx->arena, sd->name, fields);
             stmt->type = struct_type;
-            if (!scope_declare(ctx, sd->name, struct_type, false)) return false;
+            if (!scope_declare(ctx, sd->name, struct_type, false, stmt->loc)) return false;
         }
 
         if (stmt->kind == NK_FUNCTION_DECL) {
             AstFunctionDecl *fn = (AstFunctionDecl *)stmt;
             Type *ret = resolve_type(ctx, fn->return_type_name);
-            if (!ret) TC_ERR(ctx, fn->loc,
+            if (!ret) TC_ERR(ctx, fn->loc, fn->return_type_name.len,
                              "unknown return type '" SV_FMT "'", SV_ARG(fn->return_type_name));
 
             TypeList params;
@@ -160,6 +183,7 @@ static bool tc_program(AstProgram *node, Context *ctx) {
             for (size_t p = 0; p < fn->params.len; p++) {
                 Type *pt = resolve_type(ctx, fn->params.data[p].type_name);
                 if (!pt) TC_ERR(ctx, fn->params.data[p].loc,
+                                fn->params.data[p].type_name.len,
                                 "unknown parameter type '" SV_FMT "'",
                                 SV_ARG(fn->params.data[p].type_name));
                 da_push(&params, pt);
@@ -167,14 +191,14 @@ static bool tc_program(AstProgram *node, Context *ctx) {
                 da_push(&mut_params, is_mut);
             }
             Type *fn_type = make_function_type(ctx->arena, params, mut_params, ret);
-            if (!scope_declare(ctx, fn->name, fn_type, false)) return false;
+            if (!scope_declare(ctx, fn->name, fn_type, false, fn->loc)) return false;
             stmt->type = fn_type; // annotate the node for codegen
         }
 
         if (stmt->kind == NK_EXTERN_FUNCTION_DECL) {
             AstExternFunctionDecl *fn = (AstExternFunctionDecl *)stmt;
             Type *ret = resolve_type(ctx, fn->return_type_name);
-            if (!ret) TC_ERR(ctx, fn->loc,
+            if (!ret) TC_ERR(ctx, fn->loc, fn->return_type_name.len,
                              "unknown return type '" SV_FMT "'", SV_ARG(fn->return_type_name));
 
             TypeList params;
@@ -182,12 +206,13 @@ static bool tc_program(AstProgram *node, Context *ctx) {
             for (size_t p = 0; p < fn->params.len; p++) {
                 Type *pt = resolve_type(ctx, fn->params.data[p].type_name);
                 if (!pt) TC_ERR(ctx, fn->params.data[p].loc,
+                                fn->params.data[p].type_name.len,
                                 "unknown parameter type '" SV_FMT "'",
                                 SV_ARG(fn->params.data[p].type_name));
                 da_push(&params, pt);
             }
             Type *fn_type = make_ext_function_type(ctx->arena, params, ret, fn->is_variadic);
-            if (!scope_declare(ctx, fn->name, fn_type, false)) return false;
+            if (!scope_declare(ctx, fn->name, fn_type, false, fn->loc)) return false;
         }
     }
 
@@ -207,10 +232,10 @@ static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
     if (node->type_name.len > 0) {
         declared_type = resolve_type(ctx, node->type_name);
         if (!declared_type)
-            TC_ERR(ctx, node->loc,
+            TC_ERR(ctx, node->loc, node->type_name.len,
                    "unknown type '" SV_FMT "'", SV_ARG(node->type_name));
         if (!is_assignable(declared_type, init_type))
-            TC_ERR(ctx, node->loc,
+            TC_ERR(ctx, node->init->loc, node_span(node->init),
                    "cannot assign '%s' to variable of type '%s'",
                    type_to_string(init_type, ctx->arena),
                    type_to_string(declared_type, ctx->arena));
@@ -219,13 +244,13 @@ static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
     }
 
     node->type = declared_type;
-    if (!scope_declare(ctx, node->name, declared_type, node->mutable_)) return false;
+    if (!scope_declare(ctx, node->name, declared_type, node->mutable_, node->loc)) return false;
     return true;
 }
 
 static bool tc_function_decl(AstFunctionDecl *node, Context *ctx) {
     Type *ret = resolve_type(ctx, node->return_type_name);
-    if (!ret) TC_ERR(ctx, node->loc,
+    if (!ret) TC_ERR(ctx, node->loc, node->return_type_name.len,
                      "unknown return type '" SV_FMT "'", SV_ARG(node->return_type_name));
 
     push_scope(ctx);
@@ -235,9 +260,9 @@ static bool tc_function_decl(AstFunctionDecl *node, Context *ctx) {
     for (size_t i = 0; i < node->params.len; i++) {
         Param *p = &node->params.data[i];
         Type *pt = resolve_type(ctx, p->type_name);
-        if (!pt) TC_ERR(ctx, p->loc,
+        if (!pt) TC_ERR(ctx, p->loc, p->type_name.len,
                         "unknown parameter type '" SV_FMT "'", SV_ARG(p->type_name));
-        if (!scope_declare(ctx, p->name, pt, p->mutable_)) return false;
+        if (!scope_declare(ctx, p->name, pt, p->mutable_, p->loc)) return false;
     }
 
     bool ok = tc_node(node->body, ctx);
@@ -250,11 +275,12 @@ static bool tc_extern_function_decl(AstExternFunctionDecl *node, Context *ctx) {
     // Already hoisted in the first pass of tc_program.
     // Validate types are known.
     if (!resolve_type(ctx, node->return_type_name))
-        TC_ERR(ctx, node->loc,
+        TC_ERR(ctx, node->loc, node->return_type_name.len,
                "unknown return type '" SV_FMT "'", SV_ARG(node->return_type_name));
     for (size_t i = 0; i < node->params.len; i++) {
         if (!resolve_type(ctx, node->params.data[i].type_name))
             TC_ERR(ctx, node->params.data[i].loc,
+                   node->params.data[i].type_name.len,
                    "unknown parameter type '" SV_FMT "'",
                    SV_ARG(node->params.data[i].type_name));
     }
@@ -277,10 +303,10 @@ static bool tc_return(AstReturn *node, Context *ctx) {
     if (!tc_node(node->expr, ctx)) return false;
 
     Type *expected = current_return_type(ctx);
-    if (!expected) TC_ERR(ctx, node->loc, "return outside of a function");
+    if (!expected) TC_ERR(ctx, node->loc, 6, "return outside of a function"); // "return" = 6
 
     if (!is_assignable(expected, node->expr->type))
-        TC_ERR(ctx, node->loc,
+        TC_ERR(ctx, node->expr->loc, node_span(node->expr),
                "cannot return '%s' from function expecting '%s'",
                type_to_string(node->expr->type, ctx->arena),
                type_to_string(expected, ctx->arena));
@@ -293,7 +319,7 @@ static bool tc_if(AstIf *node, Context *ctx) {
     if (!tc_node(node->cond, ctx)) return false;
 
     if (node->cond->type != TY_BOOL_SINGLETON)
-        TC_ERR(ctx, node->cond->loc,
+        TC_ERR(ctx, node->cond->loc, 1,
                "if condition must be boolean, got '%s'",
                type_to_string(node->cond->type, ctx->arena));
 
@@ -306,7 +332,7 @@ static bool tc_while(AstWhile *node, Context *ctx) {
     if (!tc_node(node->cond, ctx)) return false;
 
     if (node->cond->type != TY_BOOL_SINGLETON)
-        TC_ERR(ctx, node->cond->loc,
+        TC_ERR(ctx, node->cond->loc, 1,
                "while condition must be boolean, got '%s'",
                type_to_string(node->cond->type, ctx->arena));
 
@@ -318,20 +344,21 @@ static bool tc_while(AstWhile *node, Context *ctx) {
 
 static bool tc_break(Node *node, Context *ctx) {
     if (ctx->loop_depth == 0)
-        TC_ERR(ctx, node->loc, "break outside of a loop");
+        TC_ERR(ctx, node->loc, 5, "break outside of a loop"); // "break" = 5
     return true;
 }
 
 static bool tc_continue(Node *node, Context *ctx) {
     if (ctx->loop_depth == 0)
-        TC_ERR(ctx, node->loc, "continue outside of a loop");
+        TC_ERR(ctx, node->loc, 8, "continue outside of a loop"); // "continue" = 8
     return true;
 }
 
 static bool tc_identifier(AstIdentifier *node, Context *ctx) {
     Type *type = scope_lookup(ctx, node->name);
     if (!type)
-        TC_ERR(ctx, node->loc, "undefined symbol '" SV_FMT "'", SV_ARG(node->name));
+        TC_ERR(ctx, node->loc, node->name.len,
+               "undefined symbol '" SV_FMT "'", SV_ARG(node->name));
     node->type = type;
     return true;
 }
@@ -369,7 +396,7 @@ static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
         sv_eq_cstr(node->op, "%")) {
         Type *result = coerce_types(lt, rt);
         if (!result)
-            TC_ERR(ctx, node->loc,
+            TC_ERR(ctx, node->loc, node->op.len,
                    "cannot apply '%s' to '%s' and '%s'",
                    node->op.data,
                    type_to_string(lt, ctx->arena),
@@ -383,7 +410,7 @@ static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
         sv_eq_cstr(node->op, "<=") || sv_eq_cstr(node->op, ">=")) {
         if ((lt->kind != TY_INT && lt->kind != TY_FLOAT) ||
             (rt->kind != TY_INT && rt->kind != TY_FLOAT))
-            TC_ERR(ctx, node->loc,
+            TC_ERR(ctx, node->loc, node->op.len,
                    "comparison requires numeric operands, got '%s' and '%s'",
                    type_to_string(lt, ctx->arena),
                    type_to_string(rt, ctx->arena));
@@ -397,7 +424,8 @@ static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
         return true;
     }
 
-    TC_ERR(ctx, node->loc, "unknown binary operator '" SV_FMT "'", SV_ARG(node->op));
+    TC_ERR(ctx, node->loc, node->op.len,
+           "unknown binary operator '" SV_FMT "'", SV_ARG(node->op));
 }
 
 static bool tc_assignment_expr(AstAssignmentExpr *node, Context *ctx) {
@@ -408,7 +436,7 @@ static bool tc_assignment_expr(AstAssignmentExpr *node, Context *ctx) {
     Type *rt = node->right->type;
 
     if (!is_assignable(lt, rt))
-        TC_ERR(ctx, node->loc,
+        TC_ERR(ctx, node->loc, node->op.len,
                "cannot assign '%s' to '%s'",
                type_to_string(rt, ctx->arena),
                type_to_string(lt, ctx->arena));
@@ -426,7 +454,7 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
         size_t expected = callee_type->function.params.len;
         size_t got      = node->args.len;
         if (expected != got)
-            TC_ERR(ctx, node->loc,
+            TC_ERR(ctx, node->loc, node->callee->type ? 1 : 1,
                    "expected %zu argument(s) but got %zu", expected, got);
 
         for (size_t i = 0; i < node->args.len; i++) {
@@ -434,7 +462,7 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
             Type *param = callee_type->function.params.data[i];
             Type *arg   = node->args.data[i]->type;
             if (!is_assignable(param, arg))
-                TC_ERR(ctx, node->args.data[i]->loc,
+                TC_ERR(ctx, node->args.data[i]->loc, 1,
                        "argument %zu: cannot pass '%s' as '%s'",
                        i + 1,
                        type_to_string(arg, ctx->arena),
@@ -446,12 +474,12 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
             if (param_is_mut) {
                 Node *arg_node = node->args.data[i];
                 if (arg_node->kind != NK_IDENTIFIER)
-                    TC_ERR(ctx, arg_node->loc,
+                    TC_ERR(ctx, arg_node->loc, 1,
                            "argument %zu: cannot pass a non-variable expression to a mut parameter",
                            i + 1);
                 AstIdentifier *id = (AstIdentifier *)arg_node;
                 if (!scope_is_mutable(ctx, id->name))
-                    TC_ERR(ctx, arg_node->loc,
+                    TC_ERR(ctx, arg_node->loc, id->name.len,
                            "argument %zu: cannot pass immutable variable '" SV_FMT "' to mut parameter",
                            i + 1, SV_ARG(id->name));
             }
@@ -466,7 +494,7 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
         bool   variadic = callee_type->ext_function.variadic;
 
         if (variadic ? node->args.len < min_args : node->args.len != min_args)
-            TC_ERR(ctx, node->loc,
+            TC_ERR(ctx, node->loc, 1,
                    "expected %s%zu argument(s) but got %zu",
                    variadic ? "at least " : "",
                    min_args, node->args.len);
@@ -484,7 +512,7 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
             if (param->kind == TY_PTR) continue;
 
             if (!is_assignable(param, arg))
-                TC_ERR(ctx, node->args.data[i]->loc,
+                TC_ERR(ctx, node->args.data[i]->loc, 1,
                        "argument %zu: cannot pass '%s' as '%s'",
                        i + 1,
                        type_to_string(arg, ctx->arena),
@@ -495,7 +523,7 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
         return true;
     }
 
-    TC_ERR(ctx, node->loc,
+    TC_ERR(ctx, node->loc, 1,
            "expression is not callable (type: '%s')",
            type_to_string(callee_type, ctx->arena));
 }
@@ -511,15 +539,17 @@ static bool tc_struct_literal(AstStructLiteral *node, Context *ctx) {
     // Look up the struct type
     Type *struct_type = scope_lookup(ctx, node->struct_name);
     if (!struct_type)
-        TC_ERR(ctx, node->loc, "unknown struct '" SV_FMT "'", SV_ARG(node->struct_name));
+        TC_ERR(ctx, node->loc, node->struct_name.len,
+               "unknown struct '" SV_FMT "'", SV_ARG(node->struct_name));
     if (struct_type->kind != TY_STRUCT)
-        TC_ERR(ctx, node->loc, "'" SV_FMT "' is not a struct", SV_ARG(node->struct_name));
+        TC_ERR(ctx, node->loc, node->struct_name.len,
+               "'" SV_FMT "' is not a struct", SV_ARG(node->struct_name));
 
     size_t num_fields = struct_type->struct_.fields.len;
 
     // Check we got exactly the right number of fields
     if (node->fields.len != num_fields)
-        TC_ERR(ctx, node->loc,
+        TC_ERR(ctx, node->loc, node->struct_name.len,
                "struct '" SV_FMT "' has %zu field(s) but %zu were provided",
                SV_ARG(node->struct_name), num_fields, node->fields.len);
 
@@ -529,11 +559,11 @@ static bool tc_struct_literal(AstStructLiteral *node, Context *ctx) {
         StructInit *init = &node->fields.data[i];
         int idx = struct_field_index(struct_type, init->name);
         if (idx < 0)
-            TC_ERR(ctx, init->loc,
+            TC_ERR(ctx, init->loc, init->name.len,
                    "struct '" SV_FMT "' has no field '" SV_FMT "'",
                    SV_ARG(node->struct_name), SV_ARG(init->name));
         if (seen[idx])
-            TC_ERR(ctx, init->loc,
+            TC_ERR(ctx, init->loc, init->name.len,
                    "field '" SV_FMT "' provided more than once",
                    SV_ARG(init->name));
         seen[idx] = true;
@@ -542,7 +572,7 @@ static bool tc_struct_literal(AstStructLiteral *node, Context *ctx) {
 
         Type *expected = struct_field_type(struct_type, idx);
         if (!is_assignable(expected, init->value->type))
-            TC_ERR(ctx, init->loc,
+            TC_ERR(ctx, init->loc, init->name.len,
                    "field '" SV_FMT "': cannot assign '%s' to '%s'",
                    SV_ARG(init->name),
                    type_to_string(init->value->type, ctx->arena),
@@ -558,14 +588,14 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
 
     Type *obj_type = node->object->type;
     if (!obj_type || obj_type->kind != TY_STRUCT)
-        TC_ERR(ctx, node->loc,
+        TC_ERR(ctx, node->loc, node->field.len,
                "cannot access field '" SV_FMT "' on non-struct type '%s'",
                SV_ARG(node->field),
                type_to_string(obj_type, ctx->arena));
 
     int idx = struct_field_index(obj_type, node->field);
     if (idx < 0)
-        TC_ERR(ctx, node->loc,
+        TC_ERR(ctx, node->loc, node->field.len,
                "struct '" SV_FMT "' has no field '" SV_FMT "'",
                SV_ARG(obj_type->struct_.name), SV_ARG(node->field));
 

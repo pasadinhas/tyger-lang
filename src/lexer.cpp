@@ -202,7 +202,8 @@ static bool try_string(Lexer *l, Token *out) {
                 case '\\': buf[i++] = '\\'; break;
                 default:
                     snprintf(l->errbuf, sizeof(l->errbuf),
-                             "unknown escape sequence: \\%c", esc);
+                             "[%u:%u:2] unknown escape sequence: \\%c",
+                             l->line, l->col - 1, esc);
                     return false;
             }
         } else {
@@ -212,7 +213,8 @@ static bool try_string(Lexer *l, Token *out) {
     }
 
     if (at_end(l) || peek(l, 0) != '"') {
-        snprintf(l->errbuf, sizeof(l->errbuf), "unterminated string literal");
+        snprintf(l->errbuf, sizeof(l->errbuf),
+                 "[%u:%u:1] unterminated string literal", l->line, l->col);
         return false;
     }
     advance(l, 1); // closing "
@@ -314,6 +316,10 @@ LexResult lex(SV source, Arena *arena) {
 
         // Literals
         else if (try_string(&l, &tok))     matched = true;
+        else if (l.errbuf[0] != '\0') { /* try_string set an error (e.g. bad escape) */
+            result.error = arena_copy_str(arena, l.errbuf, strlen(l.errbuf));
+            return result;
+        }
         else if (try_number(&l, &tok))     matched = true;
         else if (try_identifier(&l, &tok)) matched = true;
 
@@ -322,8 +328,8 @@ LexResult lex(SV source, Arena *arena) {
                 result.error = arena_copy_str(arena, l.errbuf, strlen(l.errbuf));
             } else {
                 char tmp[64];
-                snprintf(tmp, sizeof(tmp), "unexpected character: '%c' (0x%02x)",
-                         peek(&l, 0), (unsigned char)peek(&l, 0));
+                snprintf(tmp, sizeof(tmp), "[%u:%u:1] unexpected character: '%c' (0x%02x)",
+                         l.line, l.col, peek(&l, 0), (unsigned char)peek(&l, 0));
                 result.error = arena_copy_str(arena, tmp, strlen(tmp));
             }
             return result;
