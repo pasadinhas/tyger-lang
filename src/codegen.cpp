@@ -111,6 +111,52 @@ static llvm::Type *llvm_type(Codegen &cg, const Type *type) {
 static llvm::Value *gen_node(Codegen &cg, Node *node);
 
 // ---------------------------------------------------------------------------
+// Type coercion: emit widening/conversion instructions when is_assignable()
+// allowed a value of `from_type` to be used where `to_type` is expected.
+// Returns `val` unchanged when no conversion is needed.
+// ---------------------------------------------------------------------------
+
+static llvm::Value *coerce_value(Codegen &cg, llvm::Value *val,
+                                  const Type *from_type, const Type *to_type) {
+    if (!val || !from_type || !to_type) return val;
+    if (from_type == to_type) return val;
+
+    llvm::Type *target_llvm = llvm_type(cg, to_type);
+
+    // int → float
+    if (from_type->kind == TY_INT && to_type->kind == TY_FLOAT) {
+        if (from_type->integer.signed_)
+            return cg.builder.CreateSIToFP(val, target_llvm, "itof");
+        else
+            return cg.builder.CreateUIToFP(val, target_llvm, "uitof");
+    }
+
+    // float → wider float
+    if (from_type->kind == TY_FLOAT && to_type->kind == TY_FLOAT &&
+        to_type->floating.bits > from_type->floating.bits) {
+        return cg.builder.CreateFPExt(val, target_llvm, "fpext");
+    }
+
+    // int → wider int (same signedness)
+    if (from_type->kind == TY_INT && to_type->kind == TY_INT &&
+        to_type->integer.bits > from_type->integer.bits) {
+        if (from_type->integer.signed_)
+            return cg.builder.CreateSExt(val, target_llvm, "sext");
+        else
+            return cg.builder.CreateZExt(val, target_llvm, "zext");
+    }
+
+    // unsigned → wider signed (e.g. u32 → i64)
+    if (from_type->kind == TY_INT && to_type->kind == TY_INT &&
+        !from_type->integer.signed_ && to_type->integer.signed_ &&
+        to_type->integer.bits > from_type->integer.bits) {
+        return cg.builder.CreateZExt(val, target_llvm, "zext");
+    }
+
+    return val; // no conversion needed (same type or already handled)
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -241,6 +287,11 @@ static llvm::Value *gen_var_decl(Codegen &cg, AstVarDecl *node) {
 
     llvm::Value *init_val = gen_node(cg, node->init);
     if (!init_val) return nullptr;
+
+    // Coerce if the declared type differs from the init expression's type
+    // (e.g. int literal assigned to f64 variable)
+    if (node->init->type && node->type)
+        init_val = coerce_value(cg, init_val, node->init->type, node->type);
 
     std::string name(node->name.data, node->name.len);
 
@@ -459,6 +510,10 @@ static llvm::Value *gen_assignment_expr(Codegen &cg, AstAssignmentExpr *node) {
     llvm::Value *rhs = gen_node(cg, node->right);
     if (!rhs) return nullptr;
 
+    // Coerce rhs to the lhs type if needed (e.g. int literal into a float field)
+    if (node->right->type && node->left->type)
+        rhs = coerce_value(cg, rhs, node->right->type, node->left->type);
+
     const char *op = node->op.data;
 
     // Compound assignments: load current value, apply op, store result
@@ -492,6 +547,21 @@ static llvm::Value *gen_call_expr(Codegen &cg, AstCallExpr *node) {
     for (size_t i = 0; i < node->args.len; i++) {
         llvm::Value *arg = gen_node(cg, node->args.data[i]);
         if (!arg) return nullptr;
+
+        // Coerce argument to the expected parameter type
+        Type *callee_type = node->callee->type;
+        if (callee_type && callee_type->kind == TY_FUNCTION &&
+            i < callee_type->function.params.len) {
+            Type *param_type = callee_type->function.params.data[i];
+            Type *arg_type   = node->args.data[i]->type;
+            arg = coerce_value(cg, arg, arg_type, param_type);
+        } else if (callee_type && callee_type->kind == TY_EXT_FUNCTION &&
+                   i < callee_type->ext_function.params.len) {
+            Type *param_type = callee_type->ext_function.params.data[i];
+            Type *arg_type   = node->args.data[i]->type;
+            arg = coerce_value(cg, arg, arg_type, param_type);
+        }
+
         args.push_back(arg);
     }
 

@@ -19,7 +19,7 @@ fn scale(mut p: Point, scale: f64) -> i64 {
 fn main() -> i32 {
   let mut p = Point{x=1.2, y=3.14};
   print_point(p);
-  scale(p, 2.0);
+  scale(p, 2);
   print_point(p);
   printf("\n");
 }
