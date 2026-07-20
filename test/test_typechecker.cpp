@@ -204,12 +204,81 @@ static void test_struct_mut_param_ok() {
 }
 
 static void test_struct_immut_field_write_rejected() {
-    // Writing to a field of an immutable param is not yet enforced at this level
-    // (field writes via assignment will be caught when assignment checks are added)
-    // For now just verify the struct typechecks correctly
+    // Writing to a field of an immutable variable must be rejected
+    ASSERT(tc_fails(
+        "struct Point { x: f64; y: f64; }\n"
+        "fn f() -> i64 {\n"
+        "  let p = Point{x=1.0, y=2.0};\n"  // immutable!
+        "  p.x = 3.0;\n"
+        "  return 0;\n"
+        "}\n"
+    ));
+}
+
+static void test_struct_mut_field_write_ok() {
     ASSERT(tc_ok(
         "struct Point { x: f64; y: f64; }\n"
-        "fn get_x(p: Point) -> f64 { return p.x; }\n"
+        "fn f() -> i64 {\n"
+        "  let mut p = Point{x=1.0, y=2.0};\n"
+        "  p.x = 3.0;\n"
+        "  return 0;\n"
+        "}\n"
+    ));
+}
+
+static void test_struct_chained_field_write_ok() {
+    ASSERT(tc_ok(
+        "struct Inner { v: i64; }\n"
+        "struct Outer { inner: Inner; }\n"
+        "fn f() -> i64 {\n"
+        "  let mut o = Outer{inner=Inner{v=1}};\n"
+        "  o.inner.v = 42;\n"
+        "  return 0;\n"
+        "}\n"
+    ));
+}
+
+static void test_struct_chained_field_write_immut_rejected() {
+    ASSERT(tc_fails(
+        "struct Inner { v: i64; }\n"
+        "struct Outer { inner: Inner; }\n"
+        "fn f() -> i64 {\n"
+        "  let o = Outer{inner=Inner{v=1}};\n"  // immutable!
+        "  o.inner.v = 42;\n"
+        "  return 0;\n"
+        "}\n"
+    ));
+}
+
+static void test_struct_field_type_mismatch_on_assign() {
+    ASSERT(tc_fails(
+        "struct Point { x: f64; y: f64; }\n"
+        "fn f() -> i64 {\n"
+        "  let mut p = Point{x=1.0, y=2.0};\n"
+        "  p.x = true;\n"  // type mismatch
+        "  return 0;\n"
+        "}\n"
+    ));
+}
+
+static void test_error_assign_to_literal() {
+    ASSERT(tc_fails("fn f() -> i64 { 5 = 3; return 0; }"));
+}
+
+static void test_error_assign_to_call_result() {
+    ASSERT(tc_fails(
+        "fn id(x: i64) -> i64 { return x; }\n"
+        "fn f() -> i64 { id(1) = 2; return 0; }\n"
+    ));
+}
+
+static void test_error_assign_to_immutable_var() {
+    ASSERT(tc_fails(
+        "fn f() -> i64 {\n"
+        "  let x = 1;\n"
+        "  x = 2;\n"
+        "  return x;\n"
+        "}\n"
     ));
 }
 
@@ -357,6 +426,10 @@ int main(void) {
     RUN_TEST(test_struct_field_access);
     RUN_TEST(test_struct_mut_param_ok);
     RUN_TEST(test_struct_immut_field_write_rejected);
+    RUN_TEST(test_struct_mut_field_write_ok);
+    RUN_TEST(test_struct_chained_field_write_ok);
+    RUN_TEST(test_struct_chained_field_write_immut_rejected);
+    RUN_TEST(test_struct_field_type_mismatch_on_assign);
 
     printf("\n=== Error cases ===\n");
     RUN_TEST(test_error_undeclared_identifier);
@@ -372,6 +445,9 @@ int main(void) {
     RUN_TEST(test_error_while_non_boolean_condition);
     RUN_TEST(test_error_break_outside_loop);
     RUN_TEST(test_error_continue_outside_loop);
+    RUN_TEST(test_error_assign_to_literal);
+    RUN_TEST(test_error_assign_to_call_result);
+    RUN_TEST(test_error_assign_to_immutable_var);
 
     printf("\n=== Struct error cases ===\n");
     RUN_TEST(test_error_struct_unknown);

@@ -1,0 +1,28 @@
+extern fn printf(fmt: ptr, ...) -> i32;
+
+struct Point {
+  x: f64;
+  y: f64;
+}
+
+struct Rect {
+  origin: Point;
+  size: Point;
+}
+
+fn main() -> i32 {
+  let mut p = Point{x=1.0, y=2.0};
+  p.x = 10.0;
+  p.y = 20.0;
+  printf("(%g, %g)\n", p.x, p.y);
+
+  let mut c = Point{x=5.0, y=5.0};
+  c.x += 3.0;
+  c.y -= 1.0;
+  printf("(%g, %g)\n", c.x, c.y);
+
+  let mut r = Rect{origin=Point{x=0.0, y=0.0}, size=Point{x=100.0, y=200.0}};
+  r.origin.x = 50.0;
+  r.size.y = 300.0;
+  printf("(%g, %g) (%g, %g)\n", r.origin.x, r.origin.y, r.size.x, r.size.y);
+}

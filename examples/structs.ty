@@ -6,12 +6,20 @@ struct Point {
 }
 
 fn print_point(p: Point) -> i64 {
-  printf("(%g, %g)", p.x, p.y);
+  printf("(%g, %g)\n", p.x, p.y);
+  return 0;
+}
+
+fn scale(mut p: Point, scale: f64) -> i64 {
+  p.x *= scale;
+  p.y *= scale;
   return 0;
 }
 
 fn main() -> i32 {
-  let p = Point{x=1.2, y=3.14};
+  let mut p = Point{x=1.2, y=3.14};
+  print_point(p);
+  scale(p, 2.0);
   print_point(p);
   printf("\n");
 }

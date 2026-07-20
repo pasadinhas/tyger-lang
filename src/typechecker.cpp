@@ -428,9 +428,48 @@ static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
            "unknown binary operator '" SV_FMT "'", SV_ARG(node->op));
 }
 
+// Walk a field-access chain to its root identifier, if any.
+// Returns the root AstIdentifier*, or NULL if the root is not an identifier.
+static AstIdentifier *lvalue_root(Node *node) {
+    while (node->kind == NK_FIELD_ACCESS)
+        node = ((AstFieldAccess *)node)->object;
+    if (node->kind == NK_IDENTIFIER)
+        return (AstIdentifier *)node;
+    return NULL;
+}
+
+// Returns true if `node` is a valid, mutable lvalue.
+// Valid lvalues are: NK_IDENTIFIER and NK_FIELD_ACCESS chains rooted at an identifier.
+// In both cases the root identifier must have been declared `mut`.
+static bool is_mutable_lvalue(Node *node, Context *ctx, Loc *err_loc, size_t *err_len,
+                               const char **err_msg) {
+    AstIdentifier *root = lvalue_root(node);
+
+    if (!root) {
+        *err_loc = node->loc;
+        *err_len = 1;
+        *err_msg = "expression is not assignable";
+        return false;
+    }
+
+    if (!scope_is_mutable(ctx, root->name)) {
+        *err_loc = root->loc;
+        *err_len = root->name.len;
+        *err_msg = "cannot assign to immutable variable";
+        return false;
+    }
+
+    return true;
+}
+
 static bool tc_assignment_expr(AstAssignmentExpr *node, Context *ctx) {
     if (!tc_node(node->left, ctx))  return false;
     if (!tc_node(node->right, ctx)) return false;
+
+    // Validate that the left-hand side is a mutable lvalue
+    Loc err_loc; size_t err_len; const char *err_msg;
+    if (!is_mutable_lvalue(node->left, ctx, &err_loc, &err_len, &err_msg))
+        TC_ERR(ctx, err_loc, err_len, "%s", err_msg);
 
     Type *lt = node->left->type;
     Type *rt = node->right->type;

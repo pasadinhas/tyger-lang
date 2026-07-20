@@ -396,25 +396,66 @@ static llvm::Value *gen_binary_expr(Codegen &cg, AstBinaryExpr *node) {
     return nullptr;
 }
 
+// Return a pointer to the storage location for a valid lvalue node.
+// Handles NK_IDENTIFIER and NK_FIELD_ACCESS (chained arbitrarily).
+// Returns nullptr and sets cg.errbuf on failure.
+static llvm::Value *gen_lvalue_ptr(Codegen &cg, Node *node) {
+    if (node->kind == NK_IDENTIFIER) {
+        AstIdentifier *ident = (AstIdentifier *)node;
+        std::string name(ident->name.data, ident->name.len);
+        auto it = cg.locals.find(name);
+        if (it == cg.locals.end()) {
+            snprintf(cg.errbuf, sizeof(cg.errbuf),
+                     "codegen: undefined variable '%s' in assignment", name.c_str());
+            return nullptr;
+        }
+        llvm::AllocaInst *slot = it->second;
+        // Scalar: the alloca IS the storage pointer.
+        // Struct variable: the alloca holds a ptr-to-struct; load that pointer
+        // to get the struct's storage address.
+        if (ident->type && ident->type->kind == TY_STRUCT) {
+            return cg.builder.CreateLoad(
+                llvm::PointerType::getUnqual(cg.ctx), slot, name + ".sptr");
+        }
+        return slot;
+    }
+
+    if (node->kind == NK_FIELD_ACCESS) {
+        AstFieldAccess *fa = (AstFieldAccess *)node;
+
+        // Get a pointer to the containing struct
+        llvm::Value *obj_ptr = gen_lvalue_ptr(cg, fa->object);
+        if (!obj_ptr) return nullptr;
+
+        Type *struct_type = fa->object->type;
+        std::string sname(struct_type->struct_.name.data, struct_type->struct_.name.len);
+        auto it = cg.struct_types.find(sname);
+        if (it == cg.struct_types.end()) {
+            snprintf(cg.errbuf, sizeof(cg.errbuf),
+                     "codegen: struct '%s' not registered", sname.c_str());
+            return nullptr;
+        }
+        llvm::StructType *st = it->second;
+
+        int idx = struct_field_index(struct_type, fa->field);
+        if (idx < 0) {
+            snprintf(cg.errbuf, sizeof(cg.errbuf), "codegen: unknown struct field");
+            return nullptr;
+        }
+
+        // Return a pointer to the field — no load
+        return cg.builder.CreateStructGEP(st, obj_ptr, (unsigned)idx);
+    }
+
+    snprintf(cg.errbuf, sizeof(cg.errbuf),
+             "codegen: expression is not a valid lvalue (kind %d)", (int)node->kind);
+    return nullptr;
+}
+
 static llvm::Value *gen_assignment_expr(Codegen &cg, AstAssignmentExpr *node) {
-    // The left side must be an identifier referencing a local alloca
-    if (node->left->kind != NK_IDENTIFIER) {
-        snprintf(cg.errbuf, sizeof(cg.errbuf),
-                 "codegen: assignment left-hand side must be an identifier");
-        return nullptr;
-    }
+    llvm::Value *lhs_ptr = gen_lvalue_ptr(cg, node->left);
+    if (!lhs_ptr) return nullptr;
 
-    AstIdentifier *ident = (AstIdentifier *)node->left;
-    std::string name(ident->name.data, ident->name.len);
-
-    auto it = cg.locals.find(name);
-    if (it == cg.locals.end()) {
-        snprintf(cg.errbuf, sizeof(cg.errbuf),
-                 "codegen: undefined variable '%s' in assignment", name.c_str());
-        return nullptr;
-    }
-
-    llvm::AllocaInst *alloca = it->second;
     llvm::Value *rhs = gen_node(cg, node->right);
     if (!rhs) return nullptr;
 
@@ -422,8 +463,10 @@ static llvm::Value *gen_assignment_expr(Codegen &cg, AstAssignmentExpr *node) {
 
     // Compound assignments: load current value, apply op, store result
     if (strcmp(op, "=") != 0) {
-        llvm::Value *cur = cg.builder.CreateLoad(alloca->getAllocatedType(), alloca);
-        bool is_float = node->left->type && node->left->type->kind == TY_FLOAT;
+        Type *ltype = node->left->type;
+        llvm::Type *llvm_lt = llvm_type(cg, ltype);
+        llvm::Value *cur = cg.builder.CreateLoad(llvm_lt, lhs_ptr);
+        bool is_float = ltype && ltype->kind == TY_FLOAT;
         if      (strcmp(op, "+=") == 0) rhs = is_float ? cg.builder.CreateFAdd(cur, rhs) : cg.builder.CreateAdd(cur, rhs);
         else if (strcmp(op, "-=") == 0) rhs = is_float ? cg.builder.CreateFSub(cur, rhs) : cg.builder.CreateSub(cur, rhs);
         else if (strcmp(op, "*=") == 0) rhs = is_float ? cg.builder.CreateFMul(cur, rhs) : cg.builder.CreateMul(cur, rhs);
@@ -431,7 +474,7 @@ static llvm::Value *gen_assignment_expr(Codegen &cg, AstAssignmentExpr *node) {
         else if (strcmp(op, "%=") == 0) rhs = is_float ? cg.builder.CreateFRem(cur, rhs) : cg.builder.CreateSRem(cur, rhs);
     }
 
-    cg.builder.CreateStore(rhs, alloca);
+    cg.builder.CreateStore(rhs, lhs_ptr);
     return rhs;
 }
 
@@ -520,7 +563,19 @@ static llvm::Value *gen_struct_literal(Codegen &cg, AstStructLiteral *node) {
 
         // GEP to the field pointer and store
         llvm::Value *field_ptr = cg.builder.CreateStructGEP(st, alloca, (unsigned)i);
-        cg.builder.CreateStore(val, field_ptr);
+        Type *ftype = struct_type->struct_.fields.data[i].type;
+
+        // For nested struct fields: the value is a pointer to the struct in another alloca.
+        // We must copy the bytes in rather than storing the pointer.
+        if (ftype->kind == TY_STRUCT) {
+            llvm::StructType *field_st = get_llvm_struct_type(cg, ftype);
+            llvm::DataLayout dl(cg.mod.getDataLayout());
+            uint64_t size = dl.getTypeAllocSize(field_st);
+            cg.builder.CreateMemCpy(field_ptr, llvm::MaybeAlign(),
+                                    val, llvm::MaybeAlign(), size);
+        } else {
+            cg.builder.CreateStore(val, field_ptr);
+        }
     }
 
     return alloca; // return pointer to the struct
