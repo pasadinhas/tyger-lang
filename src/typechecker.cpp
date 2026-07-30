@@ -175,7 +175,7 @@ static uint32_t node_span(const Node *node) {
 }
 
 static bool tc_program(AstProgram *node, Context *ctx) {
-    static_assert(NK_COUNT == 21, "tc_program: NodeKind changed");
+    static_assert(NK_COUNT == 22, "tc_program: NodeKind changed");
 
     // First pass, sub-pass A: register all struct names as empty types so that
     // self-referential and mutually-referential struct fields can resolve them.
@@ -532,6 +532,22 @@ static bool tc_boolean_literal(AstBooleanLiteral *node, Context * /*ctx*/) {
     return true;
 }
 
+// NOTE: force-unwrap (!) is a temporary escape hatch. It will be superseded
+// by safe unwrapping (if let) in a future phase.
+static bool tc_unwrap_expr(AstUnwrapExpr *node, Context *ctx) {
+    if (!tc_node(node->expr, ctx)) return false;
+
+    Type *t = node->expr->type;
+    if (!t || t->kind != TY_OPTIONAL)
+        TC_ERR(ctx, node->loc, 1,
+               "cannot unwrap non-optional type '%s' with '!'",
+               type_to_string(t, ctx->arena));
+
+    // The result is the inner type T
+    node->type = t->optional.inner;
+    return true;
+}
+
 static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
     if (!tc_node(node->left, ctx))  return false;
     if (!tc_node(node->right, ctx)) return false;
@@ -841,7 +857,7 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
 // ---------------------------------------------------------------------------
 
 static bool tc_node(Node *node, Context *ctx) {
-    static_assert(NK_COUNT == 21, "tc_node: NodeKind changed, update this switch");
+    static_assert(NK_COUNT == 22, "tc_node: NodeKind changed, update this switch");
 
     if (!node) {
         snprintf(ctx->errbuf, sizeof(ctx->errbuf), "internal: NULL node passed to tc_node");
@@ -870,6 +886,7 @@ static bool tc_node(Node *node, Context *ctx) {
         case NK_BINARY_EXPR:          return tc_binary_expr((AstBinaryExpr *)node, ctx);
         case NK_ASSIGNMENT_EXPR:      return tc_assignment_expr((AstAssignmentExpr *)node, ctx);
         case NK_CALL_EXPR:            return tc_call_expr((AstCallExpr *)node, ctx);
+        case NK_UNWRAP_EXPR:          return tc_unwrap_expr((AstUnwrapExpr *)node, ctx);
         case NK_COUNT:                break;
     }
 

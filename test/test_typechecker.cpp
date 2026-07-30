@@ -523,6 +523,57 @@ static void test_error_none_in_non_optional_struct_field() {
 }
 
 // ---------------------------------------------------------------------------
+// Force-unwrap operator (!)
+// ---------------------------------------------------------------------------
+
+static void test_unwrap_optional_gives_inner_type() {
+    // x! where x:i64? gives i64
+    ASSERT(tc_ok(
+        "fn f() -> i64 {\n"
+        "  let x: i64? = 42;\n"
+        "  return x!;\n"
+        "}\n"
+    ));
+}
+
+static void test_unwrap_ref_optional() {
+    // n! where n:&Node? gives &Node
+    ASSERT(tc_ok(
+        "struct Node { value: i64; next: &Node?; }\n"
+        "fn get(n: &Node?) -> &Node { return n!; }\n"
+    ));
+}
+
+static void test_unwrap_chained_field_access() {
+    // n!.value where n:&Node? — unwrap then field access
+    ASSERT(tc_ok(
+        "struct Node { value: i64; next: &Node?; }\n"
+        "fn get_val(n: &Node?) -> i64 { return n!.value; }\n"
+    ));
+}
+
+static void test_error_unwrap_non_optional() {
+    // ! on a non-optional is a type error
+    ASSERT(tc_fails(
+        "fn f() -> i64 {\n"
+        "  let x: i64 = 42;\n"
+        "  return x!;\n"
+        "}\n"
+    ));
+}
+
+static void test_error_unwrap_result_wrong_type() {
+    // unwrapping i64? gives i64, not i32
+    ASSERT(tc_fails(
+        "fn want_i32(x: i32) -> i32 { return x; }\n"
+        "fn f() -> i32 {\n"
+        "  let x: i64? = 42;\n"
+        "  return want_i32(x!);\n"
+        "}\n"
+    ));
+}
+
+// ---------------------------------------------------------------------------
 // Optional types (T?) and none
 // ---------------------------------------------------------------------------
 
@@ -671,6 +722,13 @@ int main(void) {
     RUN_TEST(test_error_ref_optional_field_access_rejected);
     RUN_TEST(test_none_in_struct_literal_field);
     RUN_TEST(test_error_none_in_non_optional_struct_field);
+
+    printf("\n=== Force-unwrap operator (!) ===\n");
+    RUN_TEST(test_unwrap_optional_gives_inner_type);
+    RUN_TEST(test_unwrap_ref_optional);
+    RUN_TEST(test_unwrap_chained_field_access);
+    RUN_TEST(test_error_unwrap_non_optional);
+    RUN_TEST(test_error_unwrap_result_wrong_type);
 
     arena_free(&g_arena);
     return TEST_RESULTS();

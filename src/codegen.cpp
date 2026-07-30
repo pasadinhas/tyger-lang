@@ -148,7 +148,10 @@ static llvm::Value *coerce_value(Codegen &cg, llvm::Value *val,
     if (from_type == to_type) return val;
 
     // T → T?: wrap the value into { i1 true, T value }
-    if (to_type->kind == TY_OPTIONAL) {
+    // Only wrap if the source is NOT already the same optional type.
+    if (to_type->kind == TY_OPTIONAL &&
+        !(from_type->kind == TY_OPTIONAL &&
+          types_equal(from_type->optional.inner, to_type->optional.inner))) {
         // First coerce the value to the inner type if needed
         val = coerce_value(cg, val, from_type, to_type->optional.inner);
         llvm::Type *opt_llvm = llvm_type(cg, to_type);
@@ -477,6 +480,58 @@ static llvm::Value *gen_none_literal(Codegen &cg, Node *node) {
     }
     llvm::Type *opt_type = llvm_type(cg, node->type);
     return llvm::ConstantAggregateZero::get(opt_type);
+}
+
+// expr! — force-unwrap an optional value.
+// Emits: check has_value flag; if false, call abort(); return the inner value.
+static llvm::Value *gen_unwrap_expr(Codegen &cg, AstUnwrapExpr *node) {
+    llvm::Value *opt_val = gen_node(cg, node->expr);
+    if (!opt_val) return nullptr;
+
+    Type *opt_type = node->expr->type; // must be TY_OPTIONAL (checked by typechecker)
+
+    llvm::Function *fn = cg.builder.GetInsertBlock()->getParent();
+
+    // The optional is a tagged struct { i1 has_value, T value }.
+    // Extract has_value (index 0).
+    llvm::Value *has_value = cg.builder.CreateExtractValue(opt_val, {0}, "has_value");
+
+    // Create blocks: ok (has value), fail (abort), merge (continue)
+    llvm::BasicBlock *ok_bb   = llvm::BasicBlock::Create(cg.ctx, "unwrap.ok",   fn);
+    llvm::BasicBlock *fail_bb = llvm::BasicBlock::Create(cg.ctx, "unwrap.fail");
+    llvm::BasicBlock *merge_bb = llvm::BasicBlock::Create(cg.ctx, "unwrap.merge");
+
+    cg.builder.CreateCondBr(has_value, ok_bb, fail_bb);
+
+    // ok block: extract the inner value
+    cg.builder.SetInsertPoint(ok_bb);
+    llvm::Value *inner_val = cg.builder.CreateExtractValue(opt_val, {1}, "unwrapped");
+    cg.builder.CreateBr(merge_bb);
+    llvm::BasicBlock *ok_exit_bb = cg.builder.GetInsertBlock();
+
+    // fail block: call abort() and unreachable
+    fn->insert(fn->end(), fail_bb);
+    cg.builder.SetInsertPoint(fail_bb);
+    // Declare or reuse abort()
+    llvm::Function *abort_fn = cg.mod.getFunction("abort");
+    if (!abort_fn) {
+        llvm::FunctionType *abort_ft = llvm::FunctionType::get(
+            llvm::Type::getVoidTy(cg.ctx), false);
+        abort_fn = llvm::Function::Create(
+            abort_ft, llvm::Function::ExternalLinkage, "abort", cg.mod);
+        abort_fn->addFnAttr(llvm::Attribute::NoReturn);
+    }
+    cg.builder.CreateCall(abort_fn->getFunctionType(), abort_fn, {});
+    cg.builder.CreateUnreachable();
+
+    // merge block: phi to get the inner value from ok path
+    fn->insert(fn->end(), merge_bb);
+    cg.builder.SetInsertPoint(merge_bb);
+    llvm::Type *inner_llvm = llvm_type(cg, opt_type->optional.inner);
+    llvm::PHINode *phi = cg.builder.CreatePHI(inner_llvm, 1, "unwrap.result");
+    phi->addIncoming(inner_val, ok_exit_bb);
+
+    return phi;
 }
 
 static llvm::Value *gen_binary_expr(Codegen &cg, AstBinaryExpr *node) {
@@ -822,7 +877,7 @@ static llvm::Value *gen_continue(Codegen &cg, Node * /*node*/) {
 // ---------------------------------------------------------------------------
 
 static llvm::Value *gen_node(Codegen &cg, Node *node) {
-    static_assert(NK_COUNT == 21, "gen_node: NodeKind changed, update this switch");
+    static_assert(NK_COUNT == 22, "gen_node: NodeKind changed, update this switch");
 
     if (!node) return nullptr;
 
@@ -865,6 +920,7 @@ static llvm::Value *gen_node(Codegen &cg, Node *node) {
         case NK_BINARY_EXPR:          return gen_binary_expr(cg, (AstBinaryExpr *)node);
         case NK_ASSIGNMENT_EXPR:      return gen_assignment_expr(cg, (AstAssignmentExpr *)node);
         case NK_CALL_EXPR:            return gen_call_expr(cg, (AstCallExpr *)node);
+        case NK_UNWRAP_EXPR:          return gen_unwrap_expr(cg, (AstUnwrapExpr *)node);
         case NK_COUNT:                break;
     }
 

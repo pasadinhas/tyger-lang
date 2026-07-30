@@ -9,7 +9,7 @@
 
 const char *token_type_name(TokenType type) {
     // If TK_COUNT changes, update this switch.
-    static_assert(TK_COUNT == 47, "token_type_name: token list changed, update this switch");
+    static_assert(TK_COUNT == 48, "token_type_name: token list changed, update this switch");
     switch (type) {
         case TK_LET:         return "let";
         case TK_MUT:         return "mut";
@@ -46,6 +46,7 @@ const char *token_type_name(TokenType type) {
         case TK_PERCENT:     return "%";
         case TK_QUESTION:    return "?";
         case TK_AMPERSAND:   return "&";
+        case TK_BANG:        return "!";
         case TK_LPAREN:      return "(";
         case TK_RPAREN:      return ")";
         case TK_LBRACE:      return "{";
@@ -262,7 +263,7 @@ LexResult lex(SV source, Arena *arena) {
         }
 
         // If TK_COUNT changes, update the matcher chain below.
-        static_assert(TK_COUNT == 47, "lex: token list changed, update the matcher chain");
+        static_assert(TK_COUNT == 48, "lex: token list changed, update the matcher chain");
 
         Loc tok_loc = current_loc(&l);
         Token tok;
@@ -311,6 +312,7 @@ LexResult lex(SV source, Arena *arena) {
         else if (try_exact(&l, "%", 1, TK_PERCENT,   &tok)) matched = true;
         else if (try_exact(&l, "?", 1, TK_QUESTION,  &tok)) matched = true;
         else if (try_exact(&l, "&", 1, TK_AMPERSAND, &tok)) matched = true;
+        else if (try_exact(&l, "!", 1, TK_BANG,      &tok)) matched = true;
         else if (try_exact(&l, "(", 1, TK_LPAREN,    &tok)) matched = true;
         else if (try_exact(&l, ")", 1, TK_RPAREN,    &tok)) matched = true;
         else if (try_exact(&l, "{", 1, TK_LBRACE,    &tok)) matched = true;

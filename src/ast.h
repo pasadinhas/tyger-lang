@@ -41,6 +41,7 @@ typedef enum {
     NK_BINARY_EXPR,
     NK_ASSIGNMENT_EXPR,
     NK_CALL_EXPR,
+    NK_UNWRAP_EXPR,  // expr! — force-unwrap an optional (temporary; unsafe)
 
     NK_COUNT, // must remain last — used in static_assert exhaustiveness checks
 } NodeKind;
@@ -241,6 +242,12 @@ typedef struct {
     Node    *callee;
     NodeList args;
 } AstCallExpr;
+
+// <expr>!  — force-unwrap optional; panics at runtime if none
+typedef struct {
+    NODE_HEADER;
+    Node *expr;
+} AstUnwrapExpr;
 
 // ---------------------------------------------------------------------------
 // Allocation helpers — allocate a zeroed node from the arena and set its kind

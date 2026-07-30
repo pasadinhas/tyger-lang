@@ -2,9 +2,9 @@ extern fn printf(fmt: ptr, ...) -> i32;
 
 // Reference types: &T is a heap-allocated reference to T.
 // Field access on &T auto-derefs — you write p.x, not (*p).x.
-// &T? is an optional reference (none = no reference).
-// alloc / free come in a later phase; for now we declare extern functions
-// that hand us back references to demonstrate the type system.
+// &T? is an optional reference; use ! to force-unwrap before field access.
+// alloc / free come in Phase 4; for now we demonstrate the type system
+// with stack-allocated structs passed as non-references.
 
 struct Point {
   x: i64;
@@ -18,37 +18,32 @@ struct Node {
 
 // Accept a reference to a Point and read its fields — auto-deref at work
 fn print_point(p: &Point) -> i32 {
-  printf("Point(%d, %d)\n", p.x, p.y);
+  printf("Point(%lld, %lld)\n", p.x, p.y);
   return 0;
 }
 
-// Return a reference — caller decides mutability of the binding
+// Return a reference unchanged
 fn identity_point(p: &Point) -> &Point {
   return p;
 }
 
-// Optional reference: none means "no node"
-fn node_value_or_zero(n: &Node?) -> i64 {
-  // Can't unwrap yet (that's Phase 3), so just return 0 for now
-  return 0;
+// Optional reference: use ! to unwrap, then access the field
+fn node_value(n: &Node?) -> i64 {
+  return n!.value;
 }
 
-fn node_value_from_reference(n: &Node) -> i64 {
-  printf("&Node value is %d\n", n.value);
-  return 0;
-}
-
-fn node_value_from_non_reference(n: Node) -> i64 {
-  printf("Node value is %d\n", n.value);
-  return 0;
+// Chain: unwrap an optional reference, access a field that is itself optional,
+// then unwrap that too
+fn next_value(n: &Node?) -> i64 {
+  return n!.next!.value;
 }
 
 fn main() -> i32 {
+  // Node on the stack — next is none (no heap yet)
   let node = Node{value = 42, next = none};
 
-  // Can only call the non-reference version until alloc is available (Phase 4)
-  //node_value_from_reference(node);
-  node_value_from_non_reference(node);
+  // Pass by value (non-reference) — works without alloc
+  printf("Node value is %lld\n", node.value);
 
   printf("reference types compiled ok\n");
   return 0;

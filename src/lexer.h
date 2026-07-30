@@ -58,6 +58,7 @@ typedef enum {
     TK_PERCENT,    // %
     TK_QUESTION,   // ?
     TK_AMPERSAND,  // &
+    TK_BANG,       // !
 
     // Delimiters
     TK_LPAREN,     // (

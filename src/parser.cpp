@@ -561,6 +561,13 @@ static Node *parse_postfix(Parser *p) {
             fa->field  = field_tok->value;
             left = (Node *)fa;
 
+        } else if (parser_match(p, TK_BANG)) {
+            // Force-unwrap: expr!
+            Token *bang = parser_eat(p);
+            AstUnwrapExpr *uw = ast_alloc(p->arena, AstUnwrapExpr, NK_UNWRAP_EXPR, bang->loc);
+            uw->expr = left;
+            left = (Node *)uw;
+
         } else {
             break;
         }
