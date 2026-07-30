@@ -47,6 +47,9 @@ static Type s_u128 = make_int_type(false, 128);
 static Type s_f32  = make_float_type(32);
 static Type s_f64  = make_float_type(64);
 
+static Type s_untyped_int   = make_primitive(TY_UNTYPED_INT);
+static Type s_untyped_float = make_primitive(TY_UNTYPED_FLOAT);
+
 // Public pointers
 Type *TY_BOOL_SINGLETON   = &s_bool;
 Type *TY_STRING_SINGLETON = &s_string;
@@ -67,12 +70,15 @@ Type *TY_U128 = &s_u128;
 Type *TY_F32  = &s_f32;
 Type *TY_F64  = &s_f64;
 
+Type *TY_UNTYPED_INT_SINGLETON   = &s_untyped_int;
+Type *TY_UNTYPED_FLOAT_SINGLETON = &s_untyped_float;
+
 // ---------------------------------------------------------------------------
 // type_kind_name
 // ---------------------------------------------------------------------------
 
 const char *type_kind_name(TypeKind kind) {
-    static_assert(TY_COUNT == 8, "type_kind_name: TypeKind changed, update this switch");
+    static_assert(TY_COUNT == 10, "type_kind_name: TypeKind changed, update this switch");
     switch (kind) {
         case TY_INT:          return "int";
         case TY_FLOAT:        return "float";
@@ -82,6 +88,8 @@ const char *type_kind_name(TypeKind kind) {
         case TY_FUNCTION:     return "function";
         case TY_EXT_FUNCTION: return "ext_function";
         case TY_STRUCT:       return "struct";
+        case TY_UNTYPED_INT:  return "untyped_int";
+        case TY_UNTYPED_FLOAT:return "untyped_float";
         case TY_COUNT:        break;
     }
     return "<unknown>";
@@ -127,7 +135,7 @@ Type *type_from_cstr(const char *name) {
 // ---------------------------------------------------------------------------
 
 const char *type_to_string(const Type *type, Arena *arena) {
-    static_assert(TY_COUNT == 8, "type_to_string: TypeKind changed, update this switch");
+    static_assert(TY_COUNT == 10, "type_to_string: TypeKind changed, update this switch");
 
     if (!type) return "<null>";
 
@@ -190,6 +198,9 @@ const char *type_to_string(const Type *type, Arena *arena) {
         case TY_STRUCT:
             return arena_copy_str(arena, type->struct_.name.data, type->struct_.name.len);
 
+        case TY_UNTYPED_INT:   return "<integer>";
+        case TY_UNTYPED_FLOAT: return "<float>";
+
         case TY_COUNT: break;
     }
     return "<unknown>";
@@ -204,12 +215,14 @@ bool types_equal(const Type *a, const Type *b) {
     if (!a || !b) return false;
     if (a->kind != b->kind) return false;
 
-    static_assert(TY_COUNT == 8, "types_equal: TypeKind changed, update this switch");
+    static_assert(TY_COUNT == 10, "types_equal: TypeKind changed, update this switch");
 
     switch (a->kind) {
         case TY_BOOL:
         case TY_STRING:
         case TY_PTR:
+        case TY_UNTYPED_INT:
+        case TY_UNTYPED_FLOAT:
             return true; // singletons, already handled by pointer equality above
         case TY_INT:
             return a->integer.signed_ == b->integer.signed_ &&
@@ -257,6 +270,22 @@ Type *coerce_types(Type *left, Type *right) {
     if (left == right) return left;
     if (!left || !right) return NULL;
 
+    // Untyped int + typed int/float → use the concrete type
+    if (left->kind == TY_UNTYPED_INT && right->kind == TY_INT)   return right;
+    if (left->kind == TY_UNTYPED_INT && right->kind == TY_FLOAT)  return right;
+    if (right->kind == TY_UNTYPED_INT && left->kind == TY_INT)   return left;
+    if (right->kind == TY_UNTYPED_INT && left->kind == TY_FLOAT)  return left;
+
+    // Untyped float + typed float → use concrete type
+    if (left->kind == TY_UNTYPED_FLOAT && right->kind == TY_FLOAT)  return right;
+    if (right->kind == TY_UNTYPED_FLOAT && left->kind == TY_FLOAT)  return left;
+
+    // Both untyped → stay untyped (will fall back to i64/f64 at use site)
+    if (left->kind == TY_UNTYPED_INT   && right->kind == TY_UNTYPED_INT)   return left;
+    if (left->kind == TY_UNTYPED_FLOAT && right->kind == TY_UNTYPED_FLOAT) return left;
+    if (left->kind == TY_UNTYPED_INT   && right->kind == TY_UNTYPED_FLOAT) return right; // float wins
+    if (left->kind == TY_UNTYPED_FLOAT && right->kind == TY_UNTYPED_INT)   return left;  // float wins
+
     // float + float → wider float
     if (left->kind == TY_FLOAT && right->kind == TY_FLOAT) {
         return left->floating.bits >= right->floating.bits ? left : right;
@@ -293,6 +322,18 @@ Type *coerce_types(Type *left, Type *right) {
 bool is_assignable(const Type *target, const Type *value) {
     if (target == value) return true;
     if (!target || !value) return false;
+
+    // Untyped integer literal: accepted by any integer or float target
+    if (value->kind == TY_UNTYPED_INT) {
+        return target->kind == TY_INT || target->kind == TY_FLOAT ||
+               target->kind == TY_UNTYPED_INT || target->kind == TY_UNTYPED_FLOAT;
+    }
+
+    // Untyped float literal: accepted by any float target
+    if (value->kind == TY_UNTYPED_FLOAT) {
+        return target->kind == TY_FLOAT ||
+               target->kind == TY_UNTYPED_FLOAT;
+    }
 
     // Float target: can accept float of same/smaller bits, or int of smaller bits
     if (target->kind == TY_FLOAT) {

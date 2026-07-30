@@ -10,7 +10,7 @@ fn print_point(p: Point) -> i64 {
   return 0;
 }
 
-fn scale(mut p: Point, scale: f64) -> i64 {
+fn scale(mut p: Point, scale: f64) -> i32 {
   p.x *= scale;
   p.y *= scale;
   return 0;

@@ -98,6 +98,12 @@ static llvm::Type *llvm_type(Codegen &cg, const Type *type) {
         case TY_STRUCT:
             // Structs are always passed as pointers
             return llvm::PointerType::getUnqual(cg.ctx);
+        case TY_UNTYPED_INT:
+            // Fallback: untyped int → i64
+            return llvm::Type::getInt64Ty(cg.ctx);
+        case TY_UNTYPED_FLOAT:
+            // Fallback: untyped float → double
+            return llvm::Type::getDoubleTy(cg.ctx);
         case TY_COUNT:
             break;
     }
@@ -119,6 +125,13 @@ static llvm::Value *gen_node(Codegen &cg, Node *node);
 static llvm::Value *coerce_value(Codegen &cg, llvm::Value *val,
                                   const Type *from_type, const Type *to_type) {
     if (!val || !from_type || !to_type) return val;
+    if (from_type == to_type) return val;
+
+    // Treat untyped as their concrete defaults for coercion purposes
+    if (from_type->kind == TY_UNTYPED_INT)   from_type = TY_I64;
+    if (from_type->kind == TY_UNTYPED_FLOAT) from_type = TY_F64;
+    if (to_type->kind == TY_UNTYPED_INT)     to_type   = TY_I64;
+    if (to_type->kind == TY_UNTYPED_FLOAT)   to_type   = TY_F64;
     if (from_type == to_type) return val;
 
     llvm::Type *target_llvm = llvm_type(cg, to_type);
@@ -396,12 +409,21 @@ static llvm::Value *gen_identifier(Codegen &cg, AstIdentifier *node) {
 }
 
 static llvm::Value *gen_numeric_literal(Codegen &cg, AstNumericLiteral *node) {
-    if (node->type && node->type->kind == TY_FLOAT) {
-        return llvm::ConstantFP::get(llvm_type(cg, node->type), node->value);
+    const Type *t = node->type;
+    // Untyped literals that weren't pinned by context fall back to i64/f64
+    if (!t || t->kind == TY_UNTYPED_INT) {
+        return llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.ctx),
+                                      (uint64_t)(int64_t)node->value, true);
     }
-    // Default: i64 integer
-    return llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.ctx),
-                                  (uint64_t)(int64_t)node->value, true);
+    if (t->kind == TY_UNTYPED_FLOAT) {
+        return llvm::ConstantFP::get(llvm::Type::getDoubleTy(cg.ctx), node->value);
+    }
+    if (t->kind == TY_FLOAT) {
+        return llvm::ConstantFP::get(llvm_type(cg, t), node->value);
+    }
+    // Integer (any width/signedness)
+    return llvm::ConstantInt::get(llvm_type(cg, t), (uint64_t)(int64_t)node->value,
+                                  t->integer.signed_);
 }
 
 static llvm::Value *gen_string_literal(Codegen &cg, AstStringLiteral *node) {

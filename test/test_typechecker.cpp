@@ -324,8 +324,69 @@ static void test_error_pass_immut_to_mut_param() {
 }
 
 // ---------------------------------------------------------------------------
-// Error cases — must fail typechecking
+// Untyped literal pinning
 // ---------------------------------------------------------------------------
+
+static void test_literal_pinned_to_declared_type() {
+    // Integer literal pinned to i32 via type hint
+    ASSERT(tc_ok("let x: i32 = 0;"));
+    ASSERT(tc_ok("let x: i8  = 100;"));
+    ASSERT(tc_ok("let x: u64 = 42;"));
+    // Float literal pinned to f32
+    ASSERT(tc_ok("let x: f32 = 1.0;"));
+}
+
+static void test_literal_pinned_in_return() {
+    // return 0 from i32 function — the classic case
+    ASSERT(tc_ok("fn f() -> i32 { return 0; }"));
+    ASSERT(tc_ok("fn f() -> i8  { return 1; }"));
+    ASSERT(tc_ok("fn f() -> f32 { return 1; }"));   // int literal into float return
+    ASSERT(tc_ok("fn f() -> f32 { return 1.5; }"));
+}
+
+static void test_literal_pinned_in_call() {
+    // Integer literal passed to i32 parameter
+    ASSERT(tc_ok(
+        "fn f(x: i32) -> i32 { return x; }\n"
+        "fn g() -> i32 { return f(0); }\n"
+    ));
+    // Integer literal passed to f64 parameter
+    ASSERT(tc_ok(
+        "fn scale(x: f64) -> f64 { return x; }\n"
+        "fn g() -> f64 { return scale(2); }\n"
+    ));
+}
+
+static void test_literal_pinned_in_assignment() {
+    ASSERT(tc_ok(
+        "fn f() -> i32 {\n"
+        "  let mut x: i32 = 0;\n"
+        "  x = 5;\n"
+        "  return x;\n"
+        "}\n"
+    ));
+}
+
+static void test_literal_default_without_hint() {
+    // No hint → defaults to i64 / f64, so i64 is the inferred type
+    ASSERT(tc_ok("let x = 42;"));
+    ASSERT(tc_ok("let x = 3.14;"));
+}
+
+static void test_error_literal_overflow_i8() {
+    // 300 doesn't fit in i8
+    ASSERT(tc_fails("let x: i8 = 300;"));
+}
+
+static void test_error_literal_overflow_u8() {
+    // 256 doesn't fit in u8
+    ASSERT(tc_fails("let x: u8 = 256;"));
+}
+
+static void test_error_float_literal_not_assignable_to_int() {
+    // Float literal cannot be assigned to an integer type
+    ASSERT(tc_fails("let x: i32 = 1.5;"));
+}
 
 static void test_error_undeclared_identifier() {
     ASSERT(tc_fails("let x = y;"));
@@ -430,6 +491,16 @@ int main(void) {
     RUN_TEST(test_struct_chained_field_write_ok);
     RUN_TEST(test_struct_chained_field_write_immut_rejected);
     RUN_TEST(test_struct_field_type_mismatch_on_assign);
+
+    printf("\n=== Untyped literal pinning ===\n");
+    RUN_TEST(test_literal_pinned_to_declared_type);
+    RUN_TEST(test_literal_pinned_in_return);
+    RUN_TEST(test_literal_pinned_in_call);
+    RUN_TEST(test_literal_pinned_in_assignment);
+    RUN_TEST(test_literal_default_without_hint);
+    RUN_TEST(test_error_literal_overflow_i8);
+    RUN_TEST(test_error_literal_overflow_u8);
+    RUN_TEST(test_error_float_literal_not_assignable_to_int);
 
     printf("\n=== Error cases ===\n");
     RUN_TEST(test_error_undeclared_identifier);

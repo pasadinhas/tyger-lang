@@ -259,8 +259,44 @@ static void test_struct_mut_param_modifies_original() {
     ));
 }
 
-static void test_struct_field_write() {
+static void test_literal_pinned_to_i32() {
+    // Literal 0 should be accepted as i32 and produce the right output
     ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "fn add(a: i32, b: i32) -> i32 { return a; }\n"
+        "fn main() -> i32 {\n"
+        "  let x: i32 = 7;\n"
+        "  printf(\"%d\\n\", add(x, 0));\n"
+        "}\n",
+        "7\n"
+    ));
+}
+
+static void test_literal_pinned_to_f32_param() {
+    // Integer literal 2 passed to f64 parameter (the structs.ty scenario)
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "fn double(x: f64) -> f64 { return x * 2; }\n"
+        "fn main() -> i32 {\n"
+        "  printf(\"%g\\n\", double(3));\n"
+        "}\n",
+        "6\n"
+    ));
+}
+
+static void test_literal_return_i32() {
+    // return 0 from -> i32 function
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "fn get() -> i32 { return 42; }\n"
+        "fn main() -> i32 {\n"
+        "  printf(\"%d\\n\", get());\n"
+        "}\n",
+        "42\n"
+    ));
+}
+
+static void test_struct_field_write() {    ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Point { x: f64; y: f64; }\n"
         "fn main() -> i32 {\n"
@@ -333,8 +369,12 @@ int main(void) {
     RUN_TEST(test_while_break);
     RUN_TEST(test_while_continue);
 
-    printf("\n=== Struct tests ===\n");
-    RUN_TEST(test_struct_field_read);
+    printf("\n=== Untyped literal pinning ===\n");
+    RUN_TEST(test_literal_pinned_to_i32);
+    RUN_TEST(test_literal_pinned_to_f32_param);
+    RUN_TEST(test_literal_return_i32);
+
+    printf("\n=== Struct tests ===\n");    RUN_TEST(test_struct_field_read);
     RUN_TEST(test_struct_passed_to_function);
     RUN_TEST(test_struct_mut_param_modifies_original);
     RUN_TEST(test_struct_field_write);

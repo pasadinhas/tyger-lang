@@ -20,6 +20,12 @@ typedef enum {
     TY_EXT_FUNCTION,
     TY_STRUCT,
 
+    // Untyped literals — assigned by the typechecker to numeric literals before
+    // a target type is known. Pinned to a concrete type at the point of use.
+    // Fall back to i64 / f64 if no context is available.
+    TY_UNTYPED_INT,
+    TY_UNTYPED_FLOAT,
+
     TY_COUNT, // must remain last
 } TypeKind;
 
@@ -93,6 +99,10 @@ extern Type *TY_U128;
 // Floats
 extern Type *TY_F32;
 extern Type *TY_F64;
+
+// Untyped literal singletons
+extern Type *TY_UNTYPED_INT_SINGLETON;
+extern Type *TY_UNTYPED_FLOAT_SINGLETON;
 
 // ---------------------------------------------------------------------------
 // Public API

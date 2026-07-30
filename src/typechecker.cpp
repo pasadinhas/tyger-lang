@@ -1,6 +1,7 @@
 #include "typechecker.h"
 #include <cstdio>
 #include <cstring>
+#include <cinttypes>
 
 // ---------------------------------------------------------------------------
 // Context helpers
@@ -223,6 +224,71 @@ static bool tc_program(AstProgram *node, Context *ctx) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Untyped literal pinning
+// ---------------------------------------------------------------------------
+
+// Return the concrete fallback for an untyped kind (i64 / f64).
+static Type *untyped_default(Type *t) {
+    if (t->kind == TY_UNTYPED_INT)   return TY_I64;
+    if (t->kind == TY_UNTYPED_FLOAT) return TY_F64;
+    return t;
+}
+
+// If `node` is an NK_NUMERIC_LITERAL whose type is still untyped, pin it to
+// `target`. Checks that the literal value fits (for integer targets).
+// If target is itself untyped, resolves to the default (i64/f64).
+// Returns true on success, false+errbuf on overflow.
+static bool pin_numeric_literal(Node *node, const Type *target, Context *ctx) {
+    if (!node || node->kind != NK_NUMERIC_LITERAL) return true;
+    AstNumericLiteral *lit = (AstNumericLiteral *)node;
+    if (!lit->type || (lit->type->kind != TY_UNTYPED_INT &&
+                       lit->type->kind != TY_UNTYPED_FLOAT)) return true;
+
+    // Resolve the target — if it's also untyped, fall back to defaults
+    if (!target || target->kind == TY_UNTYPED_INT || target->kind == TY_UNTYPED_FLOAT)
+        target = untyped_default(lit->type);
+
+    // A float literal cannot be pinned to an integer target
+    if (lit->type->kind == TY_UNTYPED_FLOAT && target->kind == TY_INT) {
+        // Leave the type as TY_UNTYPED_FLOAT; the caller's is_assignable check will reject it.
+        return true;
+    }
+
+    // Integer target: check the value fits
+    if (target->kind == TY_INT) {
+        int64_t v = (int64_t)lit->value;
+        uint8_t bits = target->integer.bits;
+        if (target->integer.signed_) {
+            int64_t max = (bits == 64) ? INT64_MAX : ((int64_t)1 << (bits - 1)) - 1;
+            int64_t min = (bits == 64) ? INT64_MIN : -((int64_t)1 << (bits - 1));
+            if (v < min || v > max)
+                TC_ERR(ctx, node->loc, lit->raw.len,
+                       "integer literal %" PRId64 " does not fit in type '%s'",
+                       v, type_to_string(target, ctx->arena));
+        } else {
+            uint64_t uv = (uint64_t)lit->value;
+            uint64_t max = (bits == 64) ? UINT64_MAX : (((uint64_t)1 << bits) - 1);
+            if (uv > max)
+                TC_ERR(ctx, node->loc, lit->raw.len,
+                       "integer literal %" PRIu64 " does not fit in type '%s'",
+                       uv, type_to_string(target, ctx->arena));
+        }
+        lit->type = (Type *)target;
+        return true;
+    }
+
+    // Float target: always fits (precision loss is acceptable, like C)
+    if (target->kind == TY_FLOAT) {
+        lit->type = (Type *)target;
+        return true;
+    }
+
+    // Any other target: leave the literal's type as-is (type mismatch will be
+    // caught by the caller's is_assignable check)
+    return true;
+}
+
 static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
     // Check the initialiser first
     if (!tc_node(node->init, ctx)) return false;
@@ -234,12 +300,18 @@ static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
         if (!declared_type)
             TC_ERR(ctx, node->loc, node->type_name.len,
                    "unknown type '" SV_FMT "'", SV_ARG(node->type_name));
+        // Pin any untyped literal in the init expression to the declared type
+        if (!pin_numeric_literal(node->init, declared_type, ctx)) return false;
+        init_type = node->init->type;
         if (!is_assignable(declared_type, init_type))
             TC_ERR(ctx, node->init->loc, node_span(node->init),
                    "cannot assign '%s' to variable of type '%s'",
                    type_to_string(init_type, ctx->arena),
                    type_to_string(declared_type, ctx->arena));
     } else {
+        // No type hint: resolve untyped literals to their defaults (i64/f64)
+        if (!pin_numeric_literal(node->init, NULL, ctx)) return false;
+        init_type    = node->init->type;
         declared_type = init_type;
     }
 
@@ -305,6 +377,9 @@ static bool tc_return(AstReturn *node, Context *ctx) {
     Type *expected = current_return_type(ctx);
     if (!expected) TC_ERR(ctx, node->loc, 6, "return outside of a function"); // "return" = 6
 
+    // Pin any untyped literal to the expected return type
+    if (!pin_numeric_literal(node->expr, expected, ctx)) return false;
+
     if (!is_assignable(expected, node->expr->type))
         TC_ERR(ctx, node->expr->loc, node_span(node->expr),
                "cannot return '%s' from function expecting '%s'",
@@ -364,12 +439,14 @@ static bool tc_identifier(AstIdentifier *node, Context *ctx) {
 }
 
 static bool tc_numeric_literal(AstNumericLiteral *node, Context * /*ctx*/) {
-    // If the raw value contains a dot, it's a float literal → default to f64
+    // Assign an untyped marker — will be pinned to a concrete type at the
+    // point of use (assignment, return, call argument). Falls back to i64/f64
+    // when no target type is available (e.g. `let x = 0;` with no hint).
     bool is_float = false;
     for (size_t i = 0; i < node->raw.len; i++) {
         if (node->raw.data[i] == '.') { is_float = true; break; }
     }
-    node->type = is_float ? TY_F64 : TY_I64;
+    node->type = is_float ? TY_UNTYPED_FLOAT_SINGLETON : TY_UNTYPED_INT_SINGLETON;
     return true;
 }
 
@@ -387,6 +464,21 @@ static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
     if (!tc_node(node->left, ctx))  return false;
     if (!tc_node(node->right, ctx)) return false;
 
+    // Pin untyped sides against the opposite side's concrete type
+    if (node->left->type && node->right->type) {
+        if (node->left->type->kind == TY_UNTYPED_INT ||
+            node->left->type->kind == TY_UNTYPED_FLOAT) {
+            // left is untyped: pin it to the right's type if right is concrete
+            if (node->right->type->kind != TY_UNTYPED_INT &&
+                node->right->type->kind != TY_UNTYPED_FLOAT)
+                if (!pin_numeric_literal(node->left, node->right->type, ctx)) return false;
+        } else if (node->right->type->kind == TY_UNTYPED_INT ||
+                   node->right->type->kind == TY_UNTYPED_FLOAT) {
+            // right is untyped: pin it to the left's concrete type
+            if (!pin_numeric_literal(node->right, node->left->type, ctx)) return false;
+        }
+    }
+
     Type *lt = node->left->type;
     Type *rt = node->right->type;
 
@@ -401,15 +493,19 @@ static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
                    node->op.data,
                    type_to_string(lt, ctx->arena),
                    type_to_string(rt, ctx->arena));
-        node->type = result;
+        // If result is still untyped (both sides untyped), resolve to default
+        node->type = untyped_default(result);
         return true;
     }
 
     // Comparison operators → boolean result
     if (sv_eq_cstr(node->op, "<")  || sv_eq_cstr(node->op, ">") ||
         sv_eq_cstr(node->op, "<=") || sv_eq_cstr(node->op, ">=")) {
-        if ((lt->kind != TY_INT && lt->kind != TY_FLOAT) ||
-            (rt->kind != TY_INT && rt->kind != TY_FLOAT))
+        bool lt_numeric = lt->kind == TY_INT || lt->kind == TY_FLOAT ||
+                          lt->kind == TY_UNTYPED_INT || lt->kind == TY_UNTYPED_FLOAT;
+        bool rt_numeric = rt->kind == TY_INT || rt->kind == TY_FLOAT ||
+                          rt->kind == TY_UNTYPED_INT || rt->kind == TY_UNTYPED_FLOAT;
+        if (!lt_numeric || !rt_numeric)
             TC_ERR(ctx, node->loc, node->op.len,
                    "comparison requires numeric operands, got '%s' and '%s'",
                    type_to_string(lt, ctx->arena),
@@ -472,6 +568,10 @@ static bool tc_assignment_expr(AstAssignmentExpr *node, Context *ctx) {
         TC_ERR(ctx, err_loc, err_len, "%s", err_msg);
 
     Type *lt = node->left->type;
+
+    // Pin any untyped literal on the rhs to the lhs type
+    if (!pin_numeric_literal(node->right, lt, ctx)) return false;
+
     Type *rt = node->right->type;
 
     if (!is_assignable(lt, rt))
@@ -499,6 +599,8 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
         for (size_t i = 0; i < node->args.len; i++) {
             if (!tc_node(node->args.data[i], ctx)) return false;
             Type *param = callee_type->function.params.data[i];
+            // Pin any untyped literal to the parameter type
+            if (!pin_numeric_literal(node->args.data[i], param, ctx)) return false;
             Type *arg   = node->args.data[i]->type;
             if (!is_assignable(param, arg))
                 TC_ERR(ctx, node->args.data[i]->loc, 1,
@@ -545,6 +647,8 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
             if (i >= min_args) continue;
 
             Type *param = callee_type->ext_function.params.data[i];
+            // Pin any untyped literal to the parameter type
+            if (!pin_numeric_literal(node->args.data[i], param, ctx)) return false;
             Type *arg   = node->args.data[i]->type;
 
             // ptr params accept anything (e.g. printf format string)
