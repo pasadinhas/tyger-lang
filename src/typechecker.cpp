@@ -99,7 +99,15 @@ static Type *current_return_type(Context *ctx) {
 static bool tc_node(Node *node, Context *ctx);
 
 // Resolve a type name: first try primitives, then scope (for struct types).
+// Handles optional suffix: "i64?" resolves to make_optional_type(i64).
 static Type *resolve_type(Context *ctx, SV name) {
+    // Check for optional suffix T?
+    if (name.len > 0 && name.data[name.len - 1] == '?') {
+        SV inner_name = sv_from_parts(name.data, name.len - 1);
+        Type *inner = resolve_type(ctx, inner_name);
+        if (!inner) return NULL;
+        return make_optional_type(ctx->arena, inner);
+    }
     Type *t = type_from_sv(name);
     if (t) return t;
     // Check scope for struct types
@@ -145,7 +153,7 @@ static uint32_t node_span(const Node *node) {
 }
 
 static bool tc_program(AstProgram *node, Context *ctx) {
-    static_assert(NK_COUNT == 20, "tc_program: NodeKind changed");
+    static_assert(NK_COUNT == 21, "tc_program: NodeKind changed");
 
     // First pass: hoist function, extern function, and struct declarations
     for (size_t i = 0; i < node->body.len; i++) {
@@ -289,6 +297,31 @@ static bool pin_numeric_literal(Node *node, const Type *target, Context *ctx) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// none literal pinning
+// ---------------------------------------------------------------------------
+
+// none literal: type is T? inferred from context.
+// We leave it as NULL here; pin_none_literal (called at use sites) fills it in.
+static bool tc_none_literal(Node *node, Context * /*ctx*/) {
+    node->type = NULL; // will be pinned at use site
+    return true;
+}
+
+// Pin a none literal to a concrete optional type based on target context.
+// Returns false+errbuf if none is used with no optional context.
+static bool pin_none_literal(Node *node, const Type *target, Context *ctx) {
+    if (!node || node->kind != NK_NONE_LITERAL) return true;
+    if (node->type != NULL) return true; // already pinned
+
+    if (!target || target->kind != TY_OPTIONAL)
+        TC_ERR(ctx, node->loc, 4, // "none" = 4 chars
+               "'none' used with no optional type context");
+
+    node->type = (Type *)target;
+    return true;
+}
+
 static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
     // Check the initialiser first
     if (!tc_node(node->init, ctx)) return false;
@@ -302,6 +335,7 @@ static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
                    "unknown type '" SV_FMT "'", SV_ARG(node->type_name));
         // Pin any untyped literal in the init expression to the declared type
         if (!pin_numeric_literal(node->init, declared_type, ctx)) return false;
+        if (!pin_none_literal(node->init, declared_type, ctx)) return false;
         init_type = node->init->type;
         if (!is_assignable(declared_type, init_type))
             TC_ERR(ctx, node->init->loc, node_span(node->init),
@@ -311,6 +345,8 @@ static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
     } else {
         // No type hint: resolve untyped literals to their defaults (i64/f64)
         if (!pin_numeric_literal(node->init, NULL, ctx)) return false;
+        // none with no type hint is an error — caught by pin_none_literal
+        if (!pin_none_literal(node->init, NULL, ctx)) return false;
         init_type    = node->init->type;
         declared_type = init_type;
     }
@@ -379,6 +415,7 @@ static bool tc_return(AstReturn *node, Context *ctx) {
 
     // Pin any untyped literal to the expected return type
     if (!pin_numeric_literal(node->expr, expected, ctx)) return false;
+    if (!pin_none_literal(node->expr, expected, ctx)) return false;
 
     if (!is_assignable(expected, node->expr->type))
         TC_ERR(ctx, node->expr->loc, node_span(node->expr),
@@ -571,6 +608,7 @@ static bool tc_assignment_expr(AstAssignmentExpr *node, Context *ctx) {
 
     // Pin any untyped literal on the rhs to the lhs type
     if (!pin_numeric_literal(node->right, lt, ctx)) return false;
+    if (!pin_none_literal(node->right, lt, ctx)) return false;
 
     Type *rt = node->right->type;
 
@@ -601,6 +639,7 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
             Type *param = callee_type->function.params.data[i];
             // Pin any untyped literal to the parameter type
             if (!pin_numeric_literal(node->args.data[i], param, ctx)) return false;
+            if (!pin_none_literal(node->args.data[i], param, ctx)) return false;
             Type *arg   = node->args.data[i]->type;
             if (!is_assignable(param, arg))
                 TC_ERR(ctx, node->args.data[i]->loc, 1,
@@ -649,6 +688,7 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
             Type *param = callee_type->ext_function.params.data[i];
             // Pin any untyped literal to the parameter type
             if (!pin_numeric_literal(node->args.data[i], param, ctx)) return false;
+            if (!pin_none_literal(node->args.data[i], param, ctx)) return false;
             Type *arg   = node->args.data[i]->type;
 
             // ptr params accept anything (e.g. printf format string)
@@ -751,7 +791,7 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
 // ---------------------------------------------------------------------------
 
 static bool tc_node(Node *node, Context *ctx) {
-    static_assert(NK_COUNT == 20, "tc_node: NodeKind changed, update this switch");
+    static_assert(NK_COUNT == 21, "tc_node: NodeKind changed, update this switch");
 
     if (!node) {
         snprintf(ctx->errbuf, sizeof(ctx->errbuf), "internal: NULL node passed to tc_node");
@@ -771,10 +811,12 @@ static bool tc_node(Node *node, Context *ctx) {
         case NK_CONTINUE:             return tc_continue(node, ctx);
         case NK_STRUCT_DECL:          return tc_struct_decl((AstStructDecl *)node, ctx);
         case NK_STRUCT_LITERAL:       return tc_struct_literal((AstStructLiteral *)node, ctx);
-        case NK_FIELD_ACCESS:         return tc_field_access((AstFieldAccess *)node, ctx);        case NK_IDENTIFIER:           return tc_identifier((AstIdentifier *)node, ctx);
+        case NK_FIELD_ACCESS:         return tc_field_access((AstFieldAccess *)node, ctx);
+        case NK_IDENTIFIER:           return tc_identifier((AstIdentifier *)node, ctx);
         case NK_NUMERIC_LITERAL:      return tc_numeric_literal((AstNumericLiteral *)node, ctx);
         case NK_STRING_LITERAL:       return tc_string_literal((AstStringLiteral *)node, ctx);
         case NK_BOOLEAN_LITERAL:      return tc_boolean_literal((AstBooleanLiteral *)node, ctx);
+        case NK_NONE_LITERAL:         return tc_none_literal(node, ctx);
         case NK_BINARY_EXPR:          return tc_binary_expr((AstBinaryExpr *)node, ctx);
         case NK_ASSIGNMENT_EXPR:      return tc_assignment_expr((AstAssignmentExpr *)node, ctx);
         case NK_CALL_EXPR:            return tc_call_expr((AstCallExpr *)node, ctx);

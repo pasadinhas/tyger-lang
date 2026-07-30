@@ -456,6 +456,67 @@ static void test_error_continue_outside_loop() {
 // main
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Optional types (T?) and none
+// ---------------------------------------------------------------------------
+
+static void test_optional_var_decl_with_none() {
+    ASSERT(tc_ok("let x: i64? = none;"));
+    ASSERT(tc_ok("let x: boolean? = none;"));
+    ASSERT(tc_ok("let mut x: i32? = none;"));
+}
+
+static void test_optional_var_decl_with_value() {
+    // T is assignable to T?
+    ASSERT(tc_ok("let x: i64? = 42;"));
+    ASSERT(tc_ok("let x: i32? = 7;"));
+}
+
+static void test_optional_param_and_return() {
+    // Optional as parameter type and return type
+    ASSERT(tc_ok(
+        "fn maybe(x: i64?) -> i64? { return x; }\n"
+    ));
+}
+
+static void test_none_assigned_to_optional() {
+    // none can be assigned to an existing optional variable
+    ASSERT(tc_ok(
+        "fn f() -> i64? {\n"
+        "  let mut x: i64? = 42;\n"
+        "  x = none;\n"
+        "  return x;\n"
+        "}\n"
+    ));
+}
+
+static void test_value_assigned_to_optional() {
+    // A plain value can be assigned to an optional variable
+    ASSERT(tc_ok(
+        "fn f() -> i64? {\n"
+        "  let mut x: i64? = none;\n"
+        "  x = 99;\n"
+        "  return x;\n"
+        "}\n"
+    ));
+}
+
+static void test_error_none_without_context() {
+    // none with no type context is an error
+    ASSERT(tc_fails("let x = none;"));
+}
+
+static void test_error_optional_not_assignable_to_inner() {
+    // T? cannot be used where T is expected
+    ASSERT(tc_fails(
+        "fn want_int(x: i64) -> i64 { return x; }\n"
+        "fn f() -> i64 {\n"
+        "  let x: i64? = 42;\n"
+        "  return want_int(x);\n"
+        "}\n"
+    ));
+}
+
 int main(void) {
     arena_init(&g_arena, 0);
 
@@ -526,6 +587,15 @@ int main(void) {
     RUN_TEST(test_error_struct_missing_field);
     RUN_TEST(test_error_struct_field_type_mismatch);
     RUN_TEST(test_error_pass_immut_to_mut_param);
+
+    printf("\n=== Optional types (T?) and none ===\n");
+    RUN_TEST(test_optional_var_decl_with_none);
+    RUN_TEST(test_optional_var_decl_with_value);
+    RUN_TEST(test_optional_param_and_return);
+    RUN_TEST(test_none_assigned_to_optional);
+    RUN_TEST(test_value_assigned_to_optional);
+    RUN_TEST(test_error_none_without_context);
+    RUN_TEST(test_error_optional_not_assignable_to_inner);
 
     arena_free(&g_arena);
     return TEST_RESULTS();

@@ -1,0 +1,34 @@
+extern fn printf(fmt: ptr, ...) -> i32;
+
+// Optional types: T? means "a value of type T, or none".
+// Use a declared type to give none a context.
+
+fn describe(x: i64?) -> i32 {
+  // We can't unwrap yet (that comes in a future phase),
+  // but we can pass optionals around and print a label.
+  printf("has value: %d\n", x);
+  return 0;
+}
+
+fn main() -> i32 {
+  // Declare an optional with a value — i64 is assignable to i64?
+  let a: i64? = 42;
+
+  // Reassign to none
+  let mut b: i64? = 100;
+  b = none;
+
+  // Optional boolean
+  let flag: boolean? = none;
+
+  // Optional i32
+  let mut count: i32? = 7;
+  count = none;
+
+  // Concrete values can be passed where optionals are expected
+  describe(42);
+  describe(none);
+
+  printf("optionals compiled ok\n");
+  return 0;
+}

@@ -53,6 +53,31 @@ static Node *parse_expression(Parser *p);
 static Node *parse_block(Parser *p);
 
 // ---------------------------------------------------------------------------
+// Type name parsing: <identifier>[?]
+// Reads a type name token and returns it as a SV.
+// If followed by '?', appends it and returns e.g. "i64?" arena-allocated.
+// ---------------------------------------------------------------------------
+
+static bool parse_type_name(Parser *p, SV *out, const char *err_msg) {
+    Token *type_tok = parser_expect(p, TK_IDENTIFIER, err_msg);
+    if (!type_tok) return false;
+
+    if (parser_match(p, TK_QUESTION)) {
+        parser_eat(p); // consume '?'
+        // Build "TypeName?" as an arena-allocated string
+        size_t len = type_tok->value.len + 1;
+        char *buf = (char *)arena_alloc(p->arena, len + 1, 1);
+        memcpy(buf, type_tok->value.data, type_tok->value.len);
+        buf[type_tok->value.len] = '?';
+        buf[len] = '\0';
+        *out = sv_from_parts(buf, len);
+    } else {
+        *out = type_tok->value;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // Error propagation: if a sub-call returns NULL, errbuf is already set.
 // Callers just return NULL to bubble the error up.
 // ---------------------------------------------------------------------------
@@ -100,12 +125,12 @@ static bool parse_params(Parser *p, ParamList *out, bool is_extern, bool *out_va
 
         if (!parser_expect(p, TK_COLON, "expected ':' after parameter name")) return false;
 
-        Token *type_tok = parser_expect(p, TK_IDENTIFIER, "expected type name after ':'");
-        if (!type_tok) return false;
+        SV type_name;
+        if (!parse_type_name(p, &type_name, "expected type name after ':'")) return false;
 
         Param param;
         param.name      = name_tok->value;
-        param.type_name = type_tok->value;
+        param.type_name = type_name;
         param.mutable_  = param_mut;
         param.loc       = name_tok->loc;
         da_push(out, param);
@@ -145,9 +170,7 @@ static Node *parse_extern_function_decl(Parser *p) {
     if (!parse_params(p, &node->params, true, &node->is_variadic)) return NULL;
     if (!parser_expect(p, TK_ARROW, "expected '->' after parameter list")) return NULL;
 
-    Token *ret_tok = parser_expect(p, TK_IDENTIFIER, "expected return type");
-    if (!ret_tok) return NULL;
-    node->return_type_name = ret_tok->value;
+    if (!parse_type_name(p, &node->return_type_name, "expected return type")) return NULL;
 
     if (!parser_expect(p, TK_SEMICOLON, "expected ';' after extern function declaration")) return NULL;
     return (Node *)node;
@@ -166,9 +189,7 @@ static Node *parse_function_decl(Parser *p) {
     if (!parse_params(p, &node->params, false, NULL)) return NULL;
     if (!parser_expect(p, TK_ARROW, "expected '->' after parameter list")) return NULL;
 
-    Token *ret_tok = parser_expect(p, TK_IDENTIFIER, "expected return type");
-    if (!ret_tok) return NULL;
-    node->return_type_name = ret_tok->value;
+    if (!parse_type_name(p, &node->return_type_name, "expected return type")) return NULL;
 
     node->body = parse_block(p);
     if (!node->body) return NULL;
@@ -196,9 +217,7 @@ static Node *parse_var_decl(Parser *p) {
     // Optional type hint: ': type'
     if (parser_match(p, TK_COLON)) {
         parser_eat(p);
-        Token *type_tok = parser_expect(p, TK_IDENTIFIER, "expected type name after ':'");
-        if (!type_tok) return NULL;
-        node->type_name = type_tok->value;
+        if (!parse_type_name(p, &node->type_name, "expected type name after ':'")) return NULL;
     }
 
     if (!parser_expect(p, TK_EQ, "expected '=' in variable declaration")) return NULL;
@@ -284,13 +303,13 @@ static Node *parse_struct_decl(Parser *p) {
         Token *field_name = parser_expect(p, TK_IDENTIFIER, "expected field name");
         if (!field_name) return NULL;
         if (!parser_expect(p, TK_COLON, "expected ':' after field name")) return NULL;
-        Token *field_type = parser_expect(p, TK_IDENTIFIER, "expected field type");
-        if (!field_type) return NULL;
+        SV field_type_name;
+        if (!parse_type_name(p, &field_type_name, "expected field type")) return NULL;
         if (!parser_expect(p, TK_SEMICOLON, "expected ';' after field declaration")) return NULL;
 
         StructField f;
         f.name      = field_name->value;
-        f.type_name = field_type->value;
+        f.type_name = field_type_name;
         f.loc       = field_name->loc;
         da_push(&node->fields, f);
     }
@@ -438,6 +457,11 @@ static Node *parse_primary(Parser *p) {
             AstBooleanLiteral *node = ast_alloc(p->arena, AstBooleanLiteral, NK_BOOLEAN_LITERAL, t->loc);
             node->value = (t->type == TK_TRUE);
             return (Node *)node;
+        }
+        case TK_NONE: {
+            Token *t = parser_eat(p);
+            // none literal — type is resolved by typechecker from context
+            return ast_alloc(p->arena, Node, NK_NONE_LITERAL, t->loc);
         }
         case TK_LPAREN: {
             parser_eat(p); // (

@@ -32,6 +32,7 @@ typedef enum {
     TK_BREAK,
     TK_CONTINUE,
     TK_STRUCT,
+    TK_NONE,
 
     // Multi-char operators / punctuation
     TK_DOTDOTDOT,  // ...
@@ -55,6 +56,7 @@ typedef enum {
     TK_STAR,       // *
     TK_SLASH,      // /
     TK_PERCENT,    // %
+    TK_QUESTION,   // ?
 
     // Delimiters
     TK_LPAREN,     // (

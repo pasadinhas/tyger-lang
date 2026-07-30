@@ -26,6 +26,10 @@ typedef enum {
     TY_UNTYPED_INT,
     TY_UNTYPED_FLOAT,
 
+    // Optional wrapper — T? means "a value of type T, or none".
+    // inner points to the wrapped type.
+    TY_OPTIONAL,
+
     TY_COUNT, // must remain last
 } TypeKind;
 
@@ -70,6 +74,9 @@ typedef struct Type {
             SV                  name;
             StructTypeFieldList fields;
         } struct_;
+        struct {
+            struct Type *inner; // the wrapped type T in T?
+        } optional;
     };
 } Type;
 
@@ -135,6 +142,9 @@ Type *make_ext_function_type(Arena *arena, TypeList params, Type *ret, bool vari
 
 // Allocate a struct type from the arena.
 Type *make_struct_type(Arena *arena, SV name, StructTypeFieldList fields);
+
+// Allocate an optional type T? from the arena.
+Type *make_optional_type(Arena *arena, Type *inner);
 
 // Look up a field by name in a struct type. Returns the field index, or -1 if not found.
 int struct_field_index(const Type *struct_type, SV field_name);

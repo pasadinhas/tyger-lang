@@ -353,6 +353,35 @@ static void test_struct_multiple_field_writes() {
 // main
 // ---------------------------------------------------------------------------
 
+static void test_optional_none_literal_compiles() {
+    // A function that takes and returns an i64? — none path returns 0 via optional
+    // We can't easily inspect the optional value without unwrap (Phase 4),
+    // so we just verify the program compiles and runs without crashing.
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "fn main() -> i32 {\n"
+        "  let x: i64? = none;\n"
+        "  printf(\"ok\\n\");\n"
+        "  return 0;\n"
+        "}\n",
+        "ok\n"
+    ));
+}
+
+static void test_optional_value_compiles() {
+    // Assign a value to an optional, then reassign none — just verify it compiles.
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "fn main() -> i32 {\n"
+        "  let mut x: i32? = 42;\n"
+        "  x = none;\n"
+        "  printf(\"ok\\n\");\n"
+        "  return 0;\n"
+        "}\n",
+        "ok\n"
+    ));
+}
+
 int main(void) {
     arena_init(&g_arena, 0);
 
@@ -381,6 +410,10 @@ int main(void) {
     RUN_TEST(test_struct_field_compound_assign);
     RUN_TEST(test_struct_chained_field_write);
     RUN_TEST(test_struct_multiple_field_writes);
+
+    printf("\n=== Optional types (T?) and none ===\n");
+    RUN_TEST(test_optional_none_literal_compiles);
+    RUN_TEST(test_optional_value_compiles);
 
     arena_free(&g_arena);
     return TEST_RESULTS();

@@ -104,6 +104,16 @@ static llvm::Type *llvm_type(Codegen &cg, const Type *type) {
         case TY_UNTYPED_FLOAT:
             // Fallback: untyped float → double
             return llvm::Type::getDoubleTy(cg.ctx);
+        case TY_OPTIONAL: {
+            // Optional<T> is represented as a tagged struct: { i1 has_value; T value }
+            // We build it inline each time — LLVM deduplicates by structure.
+            llvm::Type *inner = llvm_type(cg, type->optional.inner);
+            std::vector<llvm::Type *> fields = {
+                llvm::Type::getInt1Ty(cg.ctx), // has_value
+                inner                           // value
+            };
+            return llvm::StructType::get(cg.ctx, fields);
+        }
         case TY_COUNT:
             break;
     }
@@ -133,6 +143,24 @@ static llvm::Value *coerce_value(Codegen &cg, llvm::Value *val,
     if (to_type->kind == TY_UNTYPED_INT)     to_type   = TY_I64;
     if (to_type->kind == TY_UNTYPED_FLOAT)   to_type   = TY_F64;
     if (from_type == to_type) return val;
+
+    // T → T?: wrap the value into { i1 true, T value }
+    if (to_type->kind == TY_OPTIONAL) {
+        // First coerce the value to the inner type if needed
+        val = coerce_value(cg, val, from_type, to_type->optional.inner);
+        llvm::Type *opt_llvm = llvm_type(cg, to_type);
+        // Build the tagged struct in an alloca, then load it as a value
+        llvm::Function *fn = cg.builder.GetInsertBlock()->getParent();
+        llvm::IRBuilder<> entry_builder(&fn->getEntryBlock(), fn->getEntryBlock().begin());
+        llvm::AllocaInst *tmp = entry_builder.CreateAlloca(opt_llvm, nullptr, "opt.wrap");
+        // Store has_value = true
+        llvm::Value *has_val_ptr = cg.builder.CreateStructGEP(opt_llvm, tmp, 0);
+        cg.builder.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt1Ty(cg.ctx), 1), has_val_ptr);
+        // Store the value
+        llvm::Value *val_ptr = cg.builder.CreateStructGEP(opt_llvm, tmp, 1);
+        cg.builder.CreateStore(val, val_ptr);
+        return cg.builder.CreateLoad(opt_llvm, tmp, "opt.val");
+    }
 
     llvm::Type *target_llvm = llvm_type(cg, to_type);
 
@@ -435,6 +463,17 @@ static llvm::Value *gen_string_literal(Codegen &cg, AstStringLiteral *node) {
 static llvm::Value *gen_boolean_literal(Codegen &cg, AstBooleanLiteral *node) {
     return llvm::ConstantInt::get(llvm::Type::getInt1Ty(cg.ctx),
                                   node->value ? 1 : 0);
+}
+
+static llvm::Value *gen_none_literal(Codegen &cg, Node *node) {
+    // Emit a zeroed optional struct { i1 false, T zeroinitializer }
+    if (!node->type || node->type->kind != TY_OPTIONAL) {
+        snprintf(cg.errbuf, sizeof(cg.errbuf),
+                 "codegen: none literal has no optional type (typechecker did not pin it)");
+        return nullptr;
+    }
+    llvm::Type *opt_type = llvm_type(cg, node->type);
+    return llvm::ConstantAggregateZero::get(opt_type);
 }
 
 static llvm::Value *gen_binary_expr(Codegen &cg, AstBinaryExpr *node) {
@@ -774,7 +813,7 @@ static llvm::Value *gen_continue(Codegen &cg, Node * /*node*/) {
 // ---------------------------------------------------------------------------
 
 static llvm::Value *gen_node(Codegen &cg, Node *node) {
-    static_assert(NK_COUNT == 20, "gen_node: NodeKind changed, update this switch");
+    static_assert(NK_COUNT == 21, "gen_node: NodeKind changed, update this switch");
 
     if (!node) return nullptr;
 
@@ -813,6 +852,7 @@ static llvm::Value *gen_node(Codegen &cg, Node *node) {
         case NK_NUMERIC_LITERAL:      return gen_numeric_literal(cg, (AstNumericLiteral *)node);
         case NK_STRING_LITERAL:       return gen_string_literal(cg, (AstStringLiteral *)node);
         case NK_BOOLEAN_LITERAL:      return gen_boolean_literal(cg, (AstBooleanLiteral *)node);
+        case NK_NONE_LITERAL:         return gen_none_literal(cg, node);
         case NK_BINARY_EXPR:          return gen_binary_expr(cg, (AstBinaryExpr *)node);
         case NK_ASSIGNMENT_EXPR:      return gen_assignment_expr(cg, (AstAssignmentExpr *)node);
         case NK_CALL_EXPR:            return gen_call_expr(cg, (AstCallExpr *)node);
