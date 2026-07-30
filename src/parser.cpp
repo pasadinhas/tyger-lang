@@ -51,6 +51,8 @@ static Token *parser_expect(Parser *p, TokenType type, const char *msg) {
 static Node *parse_statement(Parser *p);
 static Node *parse_expression(Parser *p);
 static Node *parse_block(Parser *p);
+static Node *parse_alloc_expr(Parser *p);
+static Node *parse_free_stmt(Parser *p);
 
 // ---------------------------------------------------------------------------
 // Type name parsing: [mut] {? | &}* <identifier>
@@ -430,6 +432,7 @@ static Node *parse_statement(Parser *p) {
         case TK_BREAK:  return parse_break(p);
         case TK_CONTINUE: return parse_continue(p);
         case TK_LBRACE: return parse_block(p);
+        case TK_FREE:   return parse_free_stmt(p);
         default:        return parse_expression_stmt(p);
     }
 }
@@ -454,6 +457,57 @@ static Node *parse_additive(Parser *p);
 static Node *parse_relational(Parser *p);
 static Node *parse_equality(Parser *p);
 static Node *parse_assignment(Parser *p);
+
+// alloc TypeName  /  alloc TypeName{field=expr, ...}
+static Node *parse_alloc_expr(Parser *p) {
+    Token *alloc_tok = parser_eat(p); // alloc
+
+    SV type_name;
+    if (!parse_type_name(p, &type_name, "expected type name after 'alloc'")) return NULL;
+
+    AstAllocExpr *node = ast_alloc(p->arena, AstAllocExpr, NK_ALLOC_EXPR, alloc_tok->loc);
+    node->type_name = type_name;
+    node->init = NULL;
+
+    // Optional struct literal initialiser: alloc T{field=expr, ...}
+    // We need to know the base type name (without decorators) to build the struct literal.
+    // Extract the bare identifier — it's the last segment of type_name after any & or ? prefixes.
+    if (parser_match(p, TK_LBRACE)) {
+        // Find the bare struct name: last non-decorator chars in type_name
+        SV bare = type_name;
+        for (size_t i = 0; i < type_name.len; i++) {
+            if (type_name.data[i] != '?' && type_name.data[i] != '&' &&
+                !(i < 4 && type_name.data[i] == 'm')) { // skip "mut "
+                bare = sv_from_parts(type_name.data + i, type_name.len - i);
+                break;
+            }
+        }
+        // Strip "mut " prefix if present
+        if (bare.len > 4 && bare.data[0] == 'm' && bare.data[1] == 'u' &&
+            bare.data[2] == 't' && bare.data[3] == ' ')
+            bare = sv_from_parts(bare.data + 4, bare.len - 4);
+
+        // Use parse_struct_literal with a fake name token
+        Token name_tok;
+        name_tok.type  = TK_IDENTIFIER;
+        name_tok.value = bare;
+        name_tok.loc   = alloc_tok->loc;
+        node->init = parse_struct_literal(p, &name_tok);
+        if (!node->init) return NULL;
+    }
+
+    return (Node *)node;
+}
+
+// free <expr>;
+static Node *parse_free_stmt(Parser *p) {
+    Token *free_tok = parser_eat(p); // free
+    AstFreeStmt *node = ast_alloc(p->arena, AstFreeStmt, NK_FREE_STMT, free_tok->loc);
+    node->expr = parse_expression(p);
+    if (!node->expr) return NULL;
+    if (!parser_expect(p, TK_SEMICOLON, "expected ';' after free statement")) return NULL;
+    return (Node *)node;
+}
 
 static Node *parse_primary(Parser *p) {
     Token *cur = parser_peek(p, 0);
@@ -495,6 +549,8 @@ static Node *parse_primary(Parser *p) {
             // none literal — type is resolved by typechecker from context
             return ast_alloc(p->arena, Node, NK_NONE_LITERAL, t->loc);
         }
+        case TK_ALLOC:
+            return parse_alloc_expr(p);
         case TK_LPAREN: {
             parser_eat(p); // (
             Node *inner = parse_expression(p);

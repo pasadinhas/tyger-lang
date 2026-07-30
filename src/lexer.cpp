@@ -9,7 +9,7 @@
 
 const char *token_type_name(TokenType type) {
     // If TK_COUNT changes, update this switch.
-    static_assert(TK_COUNT == 48, "token_type_name: token list changed, update this switch");
+    static_assert(TK_COUNT == 50, "token_type_name: token list changed, update this switch");
     switch (type) {
         case TK_LET:         return "let";
         case TK_MUT:         return "mut";
@@ -25,6 +25,8 @@ const char *token_type_name(TokenType type) {
         case TK_CONTINUE:    return "continue";
         case TK_STRUCT:      return "struct";
         case TK_NONE:        return "none";
+        case TK_ALLOC:       return "alloc";
+        case TK_FREE:        return "free";
         case TK_DOTDOTDOT:   return "...";
         case TK_ARROW:       return "->";
         case TK_GEQ:         return ">=";
@@ -263,7 +265,7 @@ LexResult lex(SV source, Arena *arena) {
         }
 
         // If TK_COUNT changes, update the matcher chain below.
-        static_assert(TK_COUNT == 48, "lex: token list changed, update the matcher chain");
+        static_assert(TK_COUNT == 50, "lex: token list changed, update the matcher chain");
 
         Loc tok_loc = current_loc(&l);
         Token tok;
@@ -280,7 +282,9 @@ LexResult lex(SV source, Arena *arena) {
         else if (try_keyword(&l, "false",    5, TK_FALSE,    &tok)) matched = true;
         else if (try_keyword(&l, "break",    5, TK_BREAK,    &tok)) matched = true;
         else if (try_keyword(&l, "while",    5, TK_WHILE,    &tok)) matched = true;
+        else if (try_keyword(&l, "alloc",    5, TK_ALLOC,    &tok)) matched = true;
         else if (try_keyword(&l, "none",     4, TK_NONE,     &tok)) matched = true;
+        else if (try_keyword(&l, "free",     4, TK_FREE,     &tok)) matched = true;
         else if (try_keyword(&l, "true",     4, TK_TRUE,     &tok)) matched = true;
         else if (try_keyword(&l, "else",     4, TK_ELSE,     &tok)) matched = true;
         else if (try_keyword(&l, "let",      3, TK_LET,      &tok)) matched = true;

@@ -174,7 +174,7 @@ static uint32_t node_span(const Node *node) {
 }
 
 static bool tc_program(AstProgram *node, Context *ctx) {
-    static_assert(NK_COUNT == 22, "tc_program: NodeKind changed");
+    static_assert(NK_COUNT == 24, "tc_program: NodeKind changed");
 
     // First pass, sub-pass A: register all struct names as empty types so that
     // self-referential and mutually-referential struct fields can resolve them.
@@ -531,7 +531,53 @@ static bool tc_boolean_literal(AstBooleanLiteral *node, Context * /*ctx*/) {
     return true;
 }
 
-// NOTE: force-unwrap (!) is a temporary escape hatch. It will be superseded
+// ---------------------------------------------------------------------------
+// alloc / free
+// ---------------------------------------------------------------------------
+
+static bool tc_alloc_expr(AstAllocExpr *node, Context *ctx) {
+    // Resolve the target type
+    Type *inner = resolve_type(ctx, node->type_name);
+    if (!inner)
+        TC_ERR(ctx, node->loc, node->type_name.len,
+               "unknown type '" SV_FMT "' in alloc", SV_ARG(node->type_name));
+
+    // If there's a struct literal initialiser, typecheck it
+    if (node->init) {
+        if (!tc_node(node->init, ctx)) return false;
+        // The init must match the allocated type (strip outer ref/optional wrappers)
+        Type *struct_type = inner;
+        while (struct_type && (struct_type->kind == TY_REF ||
+                               struct_type->kind == TY_OPTIONAL))
+            struct_type = (struct_type->kind == TY_REF)
+                          ? struct_type->ref.inner
+                          : struct_type->optional.inner;
+        // init->type is the struct type set by tc_struct_literal
+        if (struct_type && struct_type->kind == TY_STRUCT &&
+            node->init->type && !types_equal(struct_type, node->init->type))
+            TC_ERR(ctx, node->loc, node->type_name.len,
+                   "alloc type '%s' does not match initialiser type '%s'",
+                   type_to_string(inner, ctx->arena),
+                   type_to_string(node->init->type, ctx->arena));
+    }
+
+    // alloc T returns mut &T — represented as &T (mut is on the binding)
+    // If inner already has decorators (e.g. alloc &Node), just wrap in ref
+    node->type = make_ref_type(ctx->arena, inner);
+    return true;
+}
+
+static bool tc_free_stmt(AstFreeStmt *node, Context *ctx) {
+    if (!tc_node(node->expr, ctx)) return false;
+    Type *t = node->expr->type;
+    if (!t || t->kind != TY_REF)
+        TC_ERR(ctx, node->expr->loc, node_span(node->expr),
+               "free requires a reference type, got '%s'",
+               type_to_string(t, ctx->arena));
+    return true;
+}
+
+// NOTE: force-unwrap (!) is a temporary escape hatch.
 // by safe unwrapping (if let) in a future phase.
 static bool tc_unwrap_expr(AstUnwrapExpr *node, Context *ctx) {
     if (!tc_node(node->expr, ctx)) return false;
@@ -603,6 +649,11 @@ static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
 
     // Equality operators → boolean result (any types allowed)
     if (sv_eq_cstr(node->op, "==") || sv_eq_cstr(node->op, "!=")) {
+        // Pin none literals against the opposite side's type
+        if (node->left->type && node->right->kind == NK_NONE_LITERAL)
+            if (!pin_none_literal(node->right, node->left->type, ctx)) return false;
+        if (node->right->type && node->left->kind == NK_NONE_LITERAL)
+            if (!pin_none_literal(node->left, node->right->type, ctx)) return false;
         node->type = TY_BOOL_SINGLETON;
         return true;
     }
@@ -856,7 +907,7 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
 // ---------------------------------------------------------------------------
 
 static bool tc_node(Node *node, Context *ctx) {
-    static_assert(NK_COUNT == 22, "tc_node: NodeKind changed, update this switch");
+    static_assert(NK_COUNT == 24, "tc_node: NodeKind changed, update this switch");
 
     if (!node) {
         snprintf(ctx->errbuf, sizeof(ctx->errbuf), "internal: NULL node passed to tc_node");
@@ -886,6 +937,8 @@ static bool tc_node(Node *node, Context *ctx) {
         case NK_ASSIGNMENT_EXPR:      return tc_assignment_expr((AstAssignmentExpr *)node, ctx);
         case NK_CALL_EXPR:            return tc_call_expr((AstCallExpr *)node, ctx);
         case NK_UNWRAP_EXPR:          return tc_unwrap_expr((AstUnwrapExpr *)node, ctx);
+        case NK_ALLOC_EXPR:           return tc_alloc_expr((AstAllocExpr *)node, ctx);
+        case NK_FREE_STMT:            return tc_free_stmt((AstFreeStmt *)node, ctx);
         case NK_COUNT:                break;
     }
 

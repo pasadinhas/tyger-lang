@@ -523,6 +523,42 @@ static void test_error_none_in_non_optional_struct_field() {
 }
 
 // ---------------------------------------------------------------------------
+// alloc / free
+// ---------------------------------------------------------------------------
+
+static void test_alloc_returns_ref() {
+    ASSERT(tc_ok(
+        "struct Node { value: i64; next: ?&Node; }\n"
+        "fn f() -> &Node { return alloc Node{value = 1, next = none}; }\n"
+    ));
+}
+
+static void test_alloc_with_init() {
+    ASSERT(tc_ok(
+        "struct Point { x: i64; y: i64; }\n"
+        "fn f() -> &Point { return alloc Point{x = 1, y = 2}; }\n"
+    ));
+}
+
+static void test_alloc_ref_assignable_to_optional_ref() {
+    // &T is assignable to ?&T
+    ASSERT(tc_ok(
+        "struct Node { value: i64; next: ?&Node; }\n"
+        "fn f() -> i32 {\n"
+        "  let mut head: ?&Node = none;\n"
+        "  head = alloc Node{value = 42, next = none};\n"
+        "  return 0;\n"
+        "}\n"
+    ));
+}
+
+static void test_error_free_non_ref() {
+    ASSERT(tc_fails(
+        "fn f() -> i32 { let x: i64 = 1; free x; return 0; }\n"
+    ));
+}
+
+// ---------------------------------------------------------------------------
 // Force-unwrap operator (!)
 // ---------------------------------------------------------------------------
 
@@ -729,6 +765,12 @@ int main(void) {
     RUN_TEST(test_unwrap_chained_field_access);
     RUN_TEST(test_error_unwrap_non_optional);
     RUN_TEST(test_error_unwrap_result_wrong_type);
+
+    printf("\n=== alloc / free ===\n");
+    RUN_TEST(test_alloc_returns_ref);
+    RUN_TEST(test_alloc_with_init);
+    RUN_TEST(test_alloc_ref_assignable_to_optional_ref);
+    RUN_TEST(test_error_free_non_ref);
 
     arena_free(&g_arena);
     return TEST_RESULTS();

@@ -376,6 +376,63 @@ static void test_unwrap_reassigned_optional() {
     ));
 }
 
+static void test_alloc_and_read_field() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Point { x: i64; y: i64; }\n"
+        "fn main() -> i32 {\n"
+        "  let p = alloc Point{x = 3, y = 4};\n"
+        "  printf(\"%lld %lld\\n\", p.x, p.y);\n"
+        "  free p;\n"
+        "  return 0;\n"
+        "}\n",
+        "3 4\n"
+    ));
+}
+
+static void test_alloc_free_round_trip() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Box { value: i64; }\n"
+        "fn main() -> i32 {\n"
+        "  let b = alloc Box{value = 99};\n"
+        "  printf(\"%lld\\n\", b.value);\n"
+        "  free b;\n"
+        "  printf(\"ok\\n\");\n"
+        "  return 0;\n"
+        "}\n",
+        "99\nok\n"
+    ));
+}
+
+static void test_linked_list_sum() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Node { value: i64; next: ?&Node; }\n"
+        "fn prepend(head: ?&Node, val: i64) -> mut &Node {\n"
+        "  return alloc Node{value = val, next = head};\n"
+        "}\n"
+        "fn sum(head: ?&Node) -> i64 {\n"
+        "  let mut total: i64 = 0;\n"
+        "  let mut cur = head;\n"
+        "  while cur != none {\n"
+        "    total = total + cur!.value;\n"
+        "    cur = cur!.next;\n"
+        "  }\n"
+        "  return total;\n"
+        "}\n"
+        "fn main() -> i32 {\n"
+        "  let mut list: ?&Node = none;\n"
+        "  list = prepend(list, 1);\n"
+        "  list = prepend(list, 2);\n"
+        "  list = prepend(list, 3);\n"
+        "  printf(\"%lld\\n\", sum(list));\n"
+        "  return 0;\n"
+        "}\n",
+        "6\n"
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -444,6 +501,11 @@ int main(void) {
     printf("\n=== Force-unwrap operator (!) ===\n");
     RUN_TEST(test_unwrap_value_optional);
     RUN_TEST(test_unwrap_reassigned_optional);
+
+    printf("\n=== alloc / free ===\n");
+    RUN_TEST(test_alloc_and_read_field);
+    RUN_TEST(test_alloc_free_round_trip);
+    RUN_TEST(test_linked_list_sum);
 
     arena_free(&g_arena);
     return TEST_RESULTS();

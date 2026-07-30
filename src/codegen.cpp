@@ -105,8 +105,10 @@ static llvm::Type *llvm_type(Codegen &cg, const Type *type) {
             // Fallback: untyped float → double
             return llvm::Type::getDoubleTy(cg.ctx);
         case TY_OPTIONAL: {
-            // Optional<T> is represented as a tagged struct: { i1 has_value; T value }
-            // We build it inline each time — LLVM deduplicates by structure.
+            // ?&T (optional reference) is a nullable pointer — null means none.
+            // Other optionals use a tagged struct { i1 has_value; T value }.
+            if (type->optional.inner->kind == TY_REF)
+                return llvm::PointerType::getUnqual(cg.ctx);
             llvm::Type *inner = llvm_type(cg, type->optional.inner);
             std::vector<llvm::Type *> fields = {
                 llvm::Type::getInt1Ty(cg.ctx), // has_value
@@ -152,6 +154,9 @@ static llvm::Value *coerce_value(Codegen &cg, llvm::Value *val,
     if (to_type->kind == TY_OPTIONAL &&
         !(from_type->kind == TY_OPTIONAL &&
           types_equal(from_type->optional.inner, to_type->optional.inner))) {
+        // ?&T is a nullable pointer — &T (a pointer) is already the right representation
+        if (to_type->optional.inner->kind == TY_REF)
+            return val; // pointer is already the right LLVM type
         // First coerce the value to the inner type if needed
         val = coerce_value(cg, val, from_type, to_type->optional.inner);
         llvm::Type *opt_llvm = llvm_type(cg, to_type);
@@ -472,59 +477,78 @@ static llvm::Value *gen_boolean_literal(Codegen &cg, AstBooleanLiteral *node) {
 }
 
 static llvm::Value *gen_none_literal(Codegen &cg, Node *node) {
-    // Emit a zeroed optional struct { i1 false, T zeroinitializer }
     if (!node->type || node->type->kind != TY_OPTIONAL) {
         snprintf(cg.errbuf, sizeof(cg.errbuf),
                  "codegen: none literal has no optional type (typechecker did not pin it)");
         return nullptr;
     }
+    // ?&T is a nullable pointer — null means none
+    if (node->type->optional.inner->kind == TY_REF)
+        return llvm::ConstantPointerNull::get(
+            llvm::PointerType::getUnqual(cg.ctx));
+    // Value optional — zeroed tagged struct
     llvm::Type *opt_type = llvm_type(cg, node->type);
     return llvm::ConstantAggregateZero::get(opt_type);
 }
 
-// expr! — force-unwrap an optional value.
-// Emits: check has_value flag; if false, call abort(); return the inner value.
 static llvm::Value *gen_unwrap_expr(Codegen &cg, AstUnwrapExpr *node) {
     llvm::Value *opt_val = gen_node(cg, node->expr);
     if (!opt_val) return nullptr;
 
-    Type *opt_type = node->expr->type; // must be TY_OPTIONAL (checked by typechecker)
-
+    Type *opt_type = node->expr->type; // must be TY_OPTIONAL
     llvm::Function *fn = cg.builder.GetInsertBlock()->getParent();
 
-    // The optional is a tagged struct { i1 has_value, T value }.
-    // Extract has_value (index 0).
-    llvm::Value *has_value = cg.builder.CreateExtractValue(opt_val, {0}, "has_value");
-
-    // Create blocks: ok (has value), fail (abort), merge (continue)
     llvm::BasicBlock *ok_bb   = llvm::BasicBlock::Create(cg.ctx, "unwrap.ok",   fn);
     llvm::BasicBlock *fail_bb = llvm::BasicBlock::Create(cg.ctx, "unwrap.fail");
     llvm::BasicBlock *merge_bb = llvm::BasicBlock::Create(cg.ctx, "unwrap.merge");
 
-    cg.builder.CreateCondBr(has_value, ok_bb, fail_bb);
+    // Declare or reuse abort()
+    auto get_abort = [&]() -> llvm::Function * {
+        llvm::Function *f = cg.mod.getFunction("abort");
+        if (!f) {
+            llvm::FunctionType *ft = llvm::FunctionType::get(
+                llvm::Type::getVoidTy(cg.ctx), false);
+            f = llvm::Function::Create(
+                ft, llvm::Function::ExternalLinkage, "abort", cg.mod);
+            f->addFnAttr(llvm::Attribute::NoReturn);
+        }
+        return f;
+    };
 
-    // ok block: extract the inner value
-    cg.builder.SetInsertPoint(ok_bb);
-    llvm::Value *inner_val = cg.builder.CreateExtractValue(opt_val, {1}, "unwrapped");
-    cg.builder.CreateBr(merge_bb);
-    llvm::BasicBlock *ok_exit_bb = cg.builder.GetInsertBlock();
+    llvm::Value *inner_val = nullptr;
+    llvm::BasicBlock *ok_exit_bb = nullptr;
 
-    // fail block: call abort() and unreachable
+    if (opt_type->optional.inner->kind == TY_REF) {
+        // ?&T — nullable pointer: null means none
+        llvm::Value *is_nonnull = cg.builder.CreateICmpNE(
+            opt_val,
+            llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(cg.ctx)),
+            "is_nonnull");
+        cg.builder.CreateCondBr(is_nonnull, ok_bb, fail_bb);
+
+        cg.builder.SetInsertPoint(ok_bb);
+        inner_val = opt_val; // the pointer itself is the value
+        cg.builder.CreateBr(merge_bb);
+        ok_exit_bb = cg.builder.GetInsertBlock();
+    } else {
+        // Value optional — tagged struct { i1 has_value; T value }
+        llvm::Value *has_value = cg.builder.CreateExtractValue(opt_val, {0}, "has_value");
+        cg.builder.CreateCondBr(has_value, ok_bb, fail_bb);
+
+        cg.builder.SetInsertPoint(ok_bb);
+        inner_val = cg.builder.CreateExtractValue(opt_val, {1}, "unwrapped");
+        cg.builder.CreateBr(merge_bb);
+        ok_exit_bb = cg.builder.GetInsertBlock();
+    }
+
+    // fail block
     fn->insert(fn->end(), fail_bb);
     cg.builder.SetInsertPoint(fail_bb);
-    // Declare or reuse abort()
-    llvm::Function *abort_fn = cg.mod.getFunction("abort");
-    if (!abort_fn) {
-        llvm::FunctionType *abort_ft = llvm::FunctionType::get(
-            llvm::Type::getVoidTy(cg.ctx), false);
-        abort_fn = llvm::Function::Create(
-            abort_ft, llvm::Function::ExternalLinkage, "abort", cg.mod);
-        abort_fn->addFnAttr(llvm::Attribute::NoReturn);
-    }
+    llvm::Function *abort_fn = get_abort();
     cg.builder.CreateCall(abort_fn->getFunctionType(), abort_fn, {});
     cg.builder.CreateUnreachable();
 
-    // merge block: phi to get the inner value from ok path
+    // merge block — PHI
     fn->insert(fn->end(), merge_bb);
     cg.builder.SetInsertPoint(merge_bb);
     llvm::Type *inner_llvm = llvm_type(cg, opt_type->optional.inner);
@@ -532,6 +556,101 @@ static llvm::Value *gen_unwrap_expr(Codegen &cg, AstUnwrapExpr *node) {
     phi->addIncoming(inner_val, ok_exit_bb);
 
     return phi;
+}
+
+// alloc T / alloc T{...} — calls malloc(sizeof(T)), returns T*
+static llvm::Value *gen_alloc_expr(Codegen &cg, AstAllocExpr *node) {
+    // node->type is &T (set by typechecker)
+    Type *ref_type = node->type; // TY_REF
+    Type *inner    = ref_type->ref.inner;
+
+    // Get the LLVM type of the inner value
+    llvm::Type *inner_llvm = nullptr;
+    if (inner->kind == TY_STRUCT) {
+        inner_llvm = get_llvm_struct_type(cg, inner);
+    } else {
+        inner_llvm = llvm_type(cg, inner);
+    }
+
+    // Compute sizeof via GEP trick: GEP null + 1 element, ptrtoint
+    llvm::Value *null_ptr  = llvm::ConstantPointerNull::get(
+        llvm::PointerType::getUnqual(cg.ctx));
+    llvm::Value *size_gep  = cg.builder.CreateGEP(
+        inner_llvm, null_ptr,
+        llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.ctx), 1), "sizeof");
+    llvm::Value *size_val  = cg.builder.CreatePtrToInt(
+        size_gep, llvm::Type::getInt64Ty(cg.ctx), "sizeof.int");
+
+    // Declare or reuse malloc
+    llvm::Function *malloc_fn = cg.mod.getFunction("malloc");
+    if (!malloc_fn) {
+        llvm::FunctionType *ft = llvm::FunctionType::get(
+            llvm::PointerType::getUnqual(cg.ctx),
+            {llvm::Type::getInt64Ty(cg.ctx)}, false);
+        malloc_fn = llvm::Function::Create(
+            ft, llvm::Function::ExternalLinkage, "malloc", cg.mod);
+    }
+    llvm::Value *ptr = cg.builder.CreateCall(
+        malloc_fn->getFunctionType(), malloc_fn, {size_val}, "alloc.ptr");
+
+    // If there's a struct literal initialiser, write the fields
+    if (node->init) {
+        // node->init is an NK_STRUCT_LITERAL; its type is the struct type
+        Type *struct_type = node->init->type;
+        std::string sname(struct_type->struct_.name.data, struct_type->struct_.name.len);
+        llvm::StructType *st = cg.struct_types[sname];
+
+        AstStructLiteral *lit = (AstStructLiteral *)node->init;
+        for (size_t i = 0; i < struct_type->struct_.fields.len; i++) {
+            SV field_name = struct_type->struct_.fields.data[i].name;
+
+            Node *val_node = nullptr;
+            for (size_t j = 0; j < lit->fields.len; j++) {
+                if (sv_eq(lit->fields.data[j].name, field_name)) {
+                    val_node = lit->fields.data[j].value;
+                    break;
+                }
+            }
+            if (!val_node) continue;
+
+            llvm::Value *val = gen_node(cg, val_node);
+            if (!val) return nullptr;
+
+            llvm::Value *field_ptr = cg.builder.CreateStructGEP(st, ptr, (unsigned)i);
+            Type *ftype = struct_type->struct_.fields.data[i].type;
+
+            if (ftype->kind == TY_STRUCT) {
+                llvm::StructType *field_st = get_llvm_struct_type(cg, ftype);
+                llvm::DataLayout dl(cg.mod.getDataLayout());
+                uint64_t sz = dl.getTypeAllocSize(field_st);
+                cg.builder.CreateMemCpy(field_ptr, llvm::MaybeAlign(),
+                                        val, llvm::MaybeAlign(), sz);
+            } else {
+                // Coerce value to field type if needed
+                val = coerce_value(cg, val, val_node->type, ftype);
+                cg.builder.CreateStore(val, field_ptr);
+            }
+        }
+    }
+
+    return ptr;
+}
+
+// free expr — calls libc free()
+static llvm::Value *gen_free_stmt(Codegen &cg, AstFreeStmt *node) {
+    llvm::Value *ptr = gen_node(cg, node->expr);
+    if (!ptr) return nullptr;
+
+    llvm::Function *free_fn = cg.mod.getFunction("free");
+    if (!free_fn) {
+        llvm::FunctionType *ft = llvm::FunctionType::get(
+            llvm::Type::getVoidTy(cg.ctx),
+            {llvm::PointerType::getUnqual(cg.ctx)}, false);
+        free_fn = llvm::Function::Create(
+            ft, llvm::Function::ExternalLinkage, "free", cg.mod);
+    }
+    cg.builder.CreateCall(free_fn->getFunctionType(), free_fn, {ptr});
+    return nullptr;
 }
 
 static llvm::Value *gen_binary_expr(Codegen &cg, AstBinaryExpr *node) {
@@ -877,7 +996,7 @@ static llvm::Value *gen_continue(Codegen &cg, Node * /*node*/) {
 // ---------------------------------------------------------------------------
 
 static llvm::Value *gen_node(Codegen &cg, Node *node) {
-    static_assert(NK_COUNT == 22, "gen_node: NodeKind changed, update this switch");
+    static_assert(NK_COUNT == 24, "gen_node: NodeKind changed, update this switch");
 
     if (!node) return nullptr;
 
@@ -921,6 +1040,8 @@ static llvm::Value *gen_node(Codegen &cg, Node *node) {
         case NK_ASSIGNMENT_EXPR:      return gen_assignment_expr(cg, (AstAssignmentExpr *)node);
         case NK_CALL_EXPR:            return gen_call_expr(cg, (AstCallExpr *)node);
         case NK_UNWRAP_EXPR:          return gen_unwrap_expr(cg, (AstUnwrapExpr *)node);
+        case NK_ALLOC_EXPR:           return gen_alloc_expr(cg, (AstAllocExpr *)node);
+        case NK_FREE_STMT:            return gen_free_stmt(cg, (AstFreeStmt *)node);
         case NK_COUNT:                break;
     }
 

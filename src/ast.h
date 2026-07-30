@@ -43,6 +43,10 @@ typedef enum {
     NK_CALL_EXPR,
     NK_UNWRAP_EXPR,  // expr! — force-unwrap an optional (temporary; unsafe)
 
+    // Heap allocation / deallocation
+    NK_ALLOC_EXPR,   // alloc T  /  alloc T{...}
+    NK_FREE_STMT,    // free expr
+
     NK_COUNT, // must remain last — used in static_assert exhaustiveness checks
 } NodeKind;
 
@@ -248,6 +252,20 @@ typedef struct {
     NODE_HEADER;
     Node *expr;
 } AstUnwrapExpr;
+
+// alloc TypeName  /  alloc TypeName{field=expr, ...}
+// init is NULL for plain alloc T, or an NK_STRUCT_LITERAL for alloc T{...}
+typedef struct {
+    NODE_HEADER;
+    SV    type_name;
+    Node *init;      // NULL or NK_STRUCT_LITERAL
+} AstAllocExpr;
+
+// free <expr>;
+typedef struct {
+    NODE_HEADER;
+    Node *expr;
+} AstFreeStmt;
 
 // ---------------------------------------------------------------------------
 // Allocation helpers — allocate a zeroed node from the arena and set its kind

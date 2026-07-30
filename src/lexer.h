@@ -33,6 +33,8 @@ typedef enum {
     TK_CONTINUE,
     TK_STRUCT,
     TK_NONE,
+    TK_ALLOC,
+    TK_FREE,
 
     // Multi-char operators / punctuation
     TK_DOTDOTDOT,  // ...
