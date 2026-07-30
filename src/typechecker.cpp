@@ -99,15 +99,37 @@ static Type *current_return_type(Context *ctx) {
 static bool tc_node(Node *node, Context *ctx);
 
 // Resolve a type name: first try primitives, then scope (for struct types).
-// Handles optional suffix: "i64?" resolves to make_optional_type(i64).
+// Handles optional suffix T?, reference prefix &T, and mut &T.
+// Encoding convention (produced by parse_type_name):
+//   "i64?"       → optional i64
+//   "&Node"      → ref to Node
+//   "&Node?"     → optional ref to Node  (i.e. (&Node)?)
+//   "mut &Node"  → ref to Node (mut is a binding qualifier, not a type distinction)
+//   "mut &Node?" → optional ref to Node
 static Type *resolve_type(Context *ctx, SV name) {
-    // Check for optional suffix T?
+    // Strip leading "mut " — mutability is tracked on the binding, not the type
+    if (name.len > 4 &&
+        name.data[0] == 'm' && name.data[1] == 'u' &&
+        name.data[2] == 't' && name.data[3] == ' ') {
+        name = sv_from_parts(name.data + 4, name.len - 4);
+    }
+
+    // Check for optional suffix T? (must be checked before & prefix to handle &T?)
     if (name.len > 0 && name.data[name.len - 1] == '?') {
         SV inner_name = sv_from_parts(name.data, name.len - 1);
         Type *inner = resolve_type(ctx, inner_name);
         if (!inner) return NULL;
         return make_optional_type(ctx->arena, inner);
     }
+
+    // Check for reference prefix &T
+    if (name.len > 0 && name.data[0] == '&') {
+        SV inner_name = sv_from_parts(name.data + 1, name.len - 1);
+        Type *inner = resolve_type(ctx, inner_name);
+        if (!inner) return NULL;
+        return make_ref_type(ctx->arena, inner);
+    }
+
     Type *t = type_from_sv(name);
     if (t) return t;
     // Check scope for struct types
@@ -155,29 +177,42 @@ static uint32_t node_span(const Node *node) {
 static bool tc_program(AstProgram *node, Context *ctx) {
     static_assert(NK_COUNT == 21, "tc_program: NodeKind changed");
 
-    // First pass: hoist function, extern function, and struct declarations
+    // First pass, sub-pass A: register all struct names as empty types so that
+    // self-referential and mutually-referential struct fields can resolve them.
     for (size_t i = 0; i < node->body.len; i++) {
         Node *stmt = node->body.data[i];
+        if (stmt->kind != NK_STRUCT_DECL) continue;
+        AstStructDecl *sd = (AstStructDecl *)stmt;
+        // Register with an empty field list — fields filled in sub-pass B
+        StructTypeFieldList empty_fields;
+        empty_fields.data = NULL; empty_fields.len = 0; empty_fields.cap = 0;
+        Type *struct_type = make_struct_type(ctx->arena, sd->name, empty_fields);
+        stmt->type = struct_type;
+        if (!scope_declare(ctx, sd->name, struct_type, false, stmt->loc)) return false;
+    }
 
-        if (stmt->kind == NK_STRUCT_DECL) {
-            AstStructDecl *sd = (AstStructDecl *)stmt;
-            // Build the struct type
-            StructTypeFieldList fields;
-            fields.data = NULL; fields.len = 0; fields.cap = 0;
-            for (size_t f = 0; f < sd->fields.len; f++) {
-                StructField *sf = &sd->fields.data[f];
-                Type *ft = resolve_type(ctx, sf->type_name);
-                if (!ft) TC_ERR(ctx, sf->loc, sf->type_name.len,
-                                "unknown field type '" SV_FMT "'", SV_ARG(sf->type_name));
-                StructTypeField stf;
-                stf.name = sf->name;
-                stf.type = ft;
-                da_push(&fields, stf);
-            }
-            Type *struct_type = make_struct_type(ctx->arena, sd->name, fields);
-            stmt->type = struct_type;
-            if (!scope_declare(ctx, sd->name, struct_type, false, stmt->loc)) return false;
+    // First pass, sub-pass B: resolve struct field types now that all struct
+    // names are in scope.
+    for (size_t i = 0; i < node->body.len; i++) {
+        Node *stmt = node->body.data[i];
+        if (stmt->kind != NK_STRUCT_DECL) continue;
+        AstStructDecl *sd = (AstStructDecl *)stmt;
+        Type *struct_type = stmt->type; // registered in sub-pass A
+        for (size_t f = 0; f < sd->fields.len; f++) {
+            StructField *sf = &sd->fields.data[f];
+            Type *ft = resolve_type(ctx, sf->type_name);
+            if (!ft) TC_ERR(ctx, sf->loc, sf->type_name.len,
+                            "unknown field type '" SV_FMT "'", SV_ARG(sf->type_name));
+            StructTypeField stf;
+            stf.name = sf->name;
+            stf.type = ft;
+            da_push(&struct_type->struct_.fields, stf);
         }
+    }
+
+    // First pass: hoist function and extern function declarations
+    for (size_t i = 0; i < node->body.len; i++) {
+        Node *stmt = node->body.data[i];
 
         if (stmt->kind == NK_FUNCTION_DECL) {
             AstFunctionDecl *fn = (AstFunctionDecl *)stmt;
@@ -754,6 +789,9 @@ static bool tc_struct_literal(AstStructLiteral *node, Context *ctx) {
         if (!tc_node(init->value, ctx)) return false;
 
         Type *expected = struct_field_type(struct_type, idx);
+        // Pin untyped literals and none to the expected field type
+        if (!pin_numeric_literal(init->value, expected, ctx)) return false;
+        if (!pin_none_literal(init->value, expected, ctx)) return false;
         if (!is_assignable(expected, init->value->type))
             TC_ERR(ctx, init->loc, init->name.len,
                    "field '" SV_FMT "': cannot assign '%s' to '%s'",
@@ -770,11 +808,23 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
     if (!tc_node(node->object, ctx)) return false;
 
     Type *obj_type = node->object->type;
+
+    // Auto-deref: &T behaves like T for field access
+    if (obj_type && obj_type->kind == TY_REF)
+        obj_type = obj_type->ref.inner;
+
+    // &T? (or T?) requires unwrapping before field access
+    if (obj_type && obj_type->kind == TY_OPTIONAL)
+        TC_ERR(ctx, node->loc, node->field.len,
+               "cannot access field '" SV_FMT "' on optional type '%s' — unwrap with '!' first",
+               SV_ARG(node->field),
+               type_to_string(node->object->type, ctx->arena));
+
     if (!obj_type || obj_type->kind != TY_STRUCT)
         TC_ERR(ctx, node->loc, node->field.len,
                "cannot access field '" SV_FMT "' on non-struct type '%s'",
                SV_ARG(node->field),
-               type_to_string(obj_type, ctx->arena));
+               type_to_string(node->object->type, ctx->arena));
 
     int idx = struct_field_index(obj_type, node->field);
     if (idx < 0)

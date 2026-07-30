@@ -53,27 +53,60 @@ static Node *parse_expression(Parser *p);
 static Node *parse_block(Parser *p);
 
 // ---------------------------------------------------------------------------
-// Type name parsing: <identifier>[?]
-// Reads a type name token and returns it as a SV.
-// If followed by '?', appends it and returns e.g. "i64?" arena-allocated.
+// Type name parsing: [mut] [&] <identifier>[?]
+// Reads a type name and returns it as a SV, arena-allocated when needed.
+// Handles: T, T?, &T, &T?, mut &T, mut &T?
 // ---------------------------------------------------------------------------
 
 static bool parse_type_name(Parser *p, SV *out, const char *err_msg) {
+    bool has_mut = false;
+    bool has_ref = false;
+
+    // Optional leading 'mut'
+    if (parser_match(p, TK_MUT)) {
+        parser_eat(p);
+        has_mut = true;
+    }
+
+    // Optional leading '&'
+    if (parser_match(p, TK_AMPERSAND)) {
+        parser_eat(p);
+        has_ref = true;
+    }
+
     Token *type_tok = parser_expect(p, TK_IDENTIFIER, err_msg);
     if (!type_tok) return false;
 
+    // Optional trailing '?'
+    bool has_opt = false;
     if (parser_match(p, TK_QUESTION)) {
-        parser_eat(p); // consume '?'
-        // Build "TypeName?" as an arena-allocated string
-        size_t len = type_tok->value.len + 1;
-        char *buf = (char *)arena_alloc(p->arena, len + 1, 1);
-        memcpy(buf, type_tok->value.data, type_tok->value.len);
-        buf[type_tok->value.len] = '?';
-        buf[len] = '\0';
-        *out = sv_from_parts(buf, len);
-    } else {
-        *out = type_tok->value;
+        parser_eat(p);
+        has_opt = true;
     }
+
+    // If plain identifier with no decorators, return the token's SV directly
+    if (!has_mut && !has_ref && !has_opt) {
+        *out = type_tok->value;
+        return true;
+    }
+
+    // Build "mut &TypeName?" as needed — all combinations
+    // Format: [mut ][&]TypeName[?]
+    size_t len = type_tok->value.len;
+    if (has_ref) len += 1; // '&'
+    if (has_opt) len += 1; // '?'
+    if (has_mut) len += 4; // "mut "
+
+    char *buf = (char *)arena_alloc(p->arena, len + 1, 1);
+    size_t pos = 0;
+    if (has_mut) { memcpy(buf + pos, "mut ", 4); pos += 4; }
+    if (has_ref) { buf[pos++] = '&'; }
+    memcpy(buf + pos, type_tok->value.data, type_tok->value.len);
+    pos += type_tok->value.len;
+    if (has_opt) { buf[pos++] = '?'; }
+    buf[pos] = '\0';
+
+    *out = sv_from_parts(buf, len);
     return true;
 }
 

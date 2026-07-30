@@ -30,6 +30,11 @@ typedef enum {
     // inner points to the wrapped type.
     TY_OPTIONAL,
 
+    // Reference type — &T means a heap-allocated reference to T.
+    // mut is tracked on the binding, not the type kind.
+    // inner points to the referenced type.
+    TY_REF,
+
     TY_COUNT, // must remain last
 } TypeKind;
 
@@ -77,6 +82,9 @@ typedef struct Type {
         struct {
             struct Type *inner; // the wrapped type T in T?
         } optional;
+        struct {
+            struct Type *inner; // the referenced type T in &T
+        } ref;
     };
 } Type;
 
@@ -145,6 +153,9 @@ Type *make_struct_type(Arena *arena, SV name, StructTypeFieldList fields);
 
 // Allocate an optional type T? from the arena.
 Type *make_optional_type(Arena *arena, Type *inner);
+
+// Allocate a reference type &T from the arena.
+Type *make_ref_type(Arena *arena, Type *inner);
 
 // Look up a field by name in a struct type. Returns the field index, or -1 if not found.
 int struct_field_index(const Type *struct_type, SV field_name);

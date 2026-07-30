@@ -78,7 +78,7 @@ Type *TY_UNTYPED_FLOAT_SINGLETON = &s_untyped_float;
 // ---------------------------------------------------------------------------
 
 const char *type_kind_name(TypeKind kind) {
-    static_assert(TY_COUNT == 11, "type_kind_name: TypeKind changed, update this switch");
+    static_assert(TY_COUNT == 12, "type_kind_name: TypeKind changed, update this switch");
     switch (kind) {
         case TY_INT:          return "int";
         case TY_FLOAT:        return "float";
@@ -91,6 +91,7 @@ const char *type_kind_name(TypeKind kind) {
         case TY_UNTYPED_INT:  return "untyped_int";
         case TY_UNTYPED_FLOAT:return "untyped_float";
         case TY_OPTIONAL:     return "optional";
+        case TY_REF:          return "ref";
         case TY_COUNT:        break;
     }
     return "<unknown>";
@@ -136,7 +137,7 @@ Type *type_from_cstr(const char *name) {
 // ---------------------------------------------------------------------------
 
 const char *type_to_string(const Type *type, Arena *arena) {
-    static_assert(TY_COUNT == 11, "type_to_string: TypeKind changed, update this switch");
+    static_assert(TY_COUNT == 12, "type_to_string: TypeKind changed, update this switch");
 
     if (!type) return "<null>";
 
@@ -210,6 +211,14 @@ const char *type_to_string(const Type *type, Arena *arena) {
             return out;
         }
 
+        case TY_REF: {
+            const char *inner = type_to_string(type->ref.inner, arena);
+            size_t len = strlen(inner) + 1; // +1 for '&'
+            char *out = (char *)arena_alloc(arena, len + 1, 1);
+            snprintf(out, len + 1, "&%s", inner);
+            return out;
+        }
+
         case TY_COUNT: break;
     }
     return "<unknown>";
@@ -224,7 +233,7 @@ bool types_equal(const Type *a, const Type *b) {
     if (!a || !b) return false;
     if (a->kind != b->kind) return false;
 
-    static_assert(TY_COUNT == 11, "types_equal: TypeKind changed, update this switch");
+    static_assert(TY_COUNT == 12, "types_equal: TypeKind changed, update this switch");
 
     switch (a->kind) {
         case TY_BOOL:
@@ -265,6 +274,8 @@ bool types_equal(const Type *a, const Type *b) {
             return sv_eq(a->struct_.name, b->struct_.name);
         case TY_OPTIONAL:
             return types_equal(a->optional.inner, b->optional.inner);
+        case TY_REF:
+            return types_equal(a->ref.inner, b->ref.inner);
         case TY_COUNT: break;
     }
     return false;
@@ -338,6 +349,12 @@ bool is_assignable(const Type *target, const Type *value) {
     if (target->kind == TY_OPTIONAL) {
         return is_assignable(target->optional.inner, value) ||
                types_equal(target, value);
+    }
+
+    // &T is assignable to &T? (reference into optional reference)
+    if (target->kind == TY_OPTIONAL && target->optional.inner->kind == TY_REF) {
+        if (value->kind == TY_REF)
+            return types_equal(target->optional.inner, value);
     }
 
     // T? is NOT assignable to T without unwrapping
@@ -417,6 +434,13 @@ Type *make_optional_type(Arena *arena, Type *inner) {
     Type *t = arena_alloc_t(arena, Type);
     t->kind           = TY_OPTIONAL;
     t->optional.inner = inner;
+    return t;
+}
+
+Type *make_ref_type(Arena *arena, Type *inner) {
+    Type *t = arena_alloc_t(arena, Type);
+    t->kind      = TY_REF;
+    t->ref.inner = inner;
     return t;
 }
 

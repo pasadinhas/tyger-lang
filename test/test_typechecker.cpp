@@ -457,6 +457,72 @@ static void test_error_continue_outside_loop() {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
+// Reference types (&T)
+// ---------------------------------------------------------------------------
+
+static void test_ref_as_param() {
+    // &T as a parameter type — just type-checks, no construction yet
+    ASSERT(tc_ok(
+        "struct Node { value: i64; }\n"
+        "fn get_value(n: &Node) -> i64 { return n.value; }\n"
+    ));
+}
+
+static void test_ref_as_return_type() {
+    // mut &T as a return type is valid syntax
+    ASSERT(tc_ok(
+        "struct Node { value: i64; }\n"
+        "fn identity(n: &Node) -> &Node { return n; }\n"
+    ));
+}
+
+static void test_ref_optional() {
+    // &T? is valid — optional reference
+    ASSERT(tc_ok(
+        "struct Node { value: i64; }\n"
+        "fn maybe(n: &Node?) -> &Node? { return n; }\n"
+    ));
+}
+
+static void test_ref_field_access_auto_deref() {
+    // Field access on &T auto-derefs to T
+    ASSERT(tc_ok(
+        "struct Point { x: i64; y: i64; }\n"
+        "fn get_x(p: &Point) -> i64 { return p.x; }\n"
+    ));
+}
+
+static void test_error_ref_optional_field_access_rejected() {
+    // Field access on &T? requires unwrap first
+    ASSERT(tc_fails(
+        "struct Point { x: i64; y: i64; }\n"
+        "fn get_x(p: &Point?) -> i64 { return p.x; }\n"
+    ));
+}
+
+static void test_none_in_struct_literal_field() {
+    // none used as a struct literal field value should be pinned to the field type
+    ASSERT(tc_ok(
+        "struct Node { value: i64; next: &Node?; }\n"
+        "fn f() -> i32 {\n"
+        "  let n = Node{value = 1, next = none};\n"
+        "  return 0;\n"
+        "}\n"
+    ));
+}
+
+static void test_error_none_in_non_optional_struct_field() {
+    // none cannot be assigned to a non-optional field
+    ASSERT(tc_fails(
+        "struct Pair { a: i64; b: i64; }\n"
+        "fn f() -> i32 {\n"
+        "  let p = Pair{a = 1, b = none};\n"
+        "  return 0;\n"
+        "}\n"
+    ));
+}
+
+// ---------------------------------------------------------------------------
 // Optional types (T?) and none
 // ---------------------------------------------------------------------------
 
@@ -596,6 +662,15 @@ int main(void) {
     RUN_TEST(test_value_assigned_to_optional);
     RUN_TEST(test_error_none_without_context);
     RUN_TEST(test_error_optional_not_assignable_to_inner);
+
+    printf("\n=== Reference types (&T) ===\n");
+    RUN_TEST(test_ref_as_param);
+    RUN_TEST(test_ref_as_return_type);
+    RUN_TEST(test_ref_optional);
+    RUN_TEST(test_ref_field_access_auto_deref);
+    RUN_TEST(test_error_ref_optional_field_access_rejected);
+    RUN_TEST(test_none_in_struct_literal_field);
+    RUN_TEST(test_error_none_in_non_optional_struct_field);
 
     arena_free(&g_arena);
     return TEST_RESULTS();

@@ -114,6 +114,9 @@ static llvm::Type *llvm_type(Codegen &cg, const Type *type) {
             };
             return llvm::StructType::get(cg.ctx, fields);
         }
+        case TY_REF:
+            // &T is an opaque pointer — the pointed-to type is managed by alloc/free
+            return llvm::PointerType::getUnqual(cg.ctx);
         case TY_COUNT:
             break;
     }
@@ -539,7 +542,10 @@ static llvm::Value *gen_lvalue_ptr(Codegen &cg, Node *node) {
         llvm::Value *obj_ptr = gen_lvalue_ptr(cg, fa->object);
         if (!obj_ptr) return nullptr;
 
+        // Auto-deref &T
         Type *struct_type = fa->object->type;
+        if (struct_type && struct_type->kind == TY_REF)
+            struct_type = struct_type->ref.inner;
         std::string sname(struct_type->struct_.name.data, struct_type->struct_.name.len);
         auto it = cg.struct_types.find(sname);
         if (it == cg.struct_types.end()) {
@@ -717,14 +723,17 @@ static llvm::Value *gen_field_access(Codegen &cg, AstFieldAccess *node) {
     llvm::Value *obj_ptr = gen_node(cg, node->object);
     if (!obj_ptr) return nullptr;
 
-    // Get the struct type
-    Type *struct_type = node->object->type;
-    if (!struct_type || struct_type->kind != TY_STRUCT) {
+    // Get the struct type — auto-deref &T
+    Type *obj_type = node->object->type;
+    if (obj_type && obj_type->kind == TY_REF)
+        obj_type = obj_type->ref.inner;
+
+    if (!obj_type || obj_type->kind != TY_STRUCT) {
         snprintf(cg.errbuf, sizeof(cg.errbuf), "codegen: field access on non-struct");
         return nullptr;
     }
 
-    std::string sname(struct_type->struct_.name.data, struct_type->struct_.name.len);
+    std::string sname(obj_type->struct_.name.data, obj_type->struct_.name.len);
     auto it = cg.struct_types.find(sname);
     if (it == cg.struct_types.end()) {
         snprintf(cg.errbuf, sizeof(cg.errbuf),
@@ -733,7 +742,7 @@ static llvm::Value *gen_field_access(Codegen &cg, AstFieldAccess *node) {
     }
     llvm::StructType *st = it->second;
 
-    int idx = struct_field_index(struct_type, node->field);
+    int idx = struct_field_index(obj_type, node->field);
     if (idx < 0) {
         snprintf(cg.errbuf, sizeof(cg.errbuf), "codegen: unknown struct field");
         return nullptr;
@@ -741,7 +750,7 @@ static llvm::Value *gen_field_access(Codegen &cg, AstFieldAccess *node) {
 
     // GEP to the field and load its value
     llvm::Value *field_ptr = cg.builder.CreateStructGEP(st, obj_ptr, (unsigned)idx);
-    Type *field_type = struct_field_type(struct_type, idx);
+    Type *field_type = struct_field_type(obj_type, idx);
     llvm::Type *llvm_ft = llvm_type(cg, field_type);
 
     // For primitive fields, load the value; for struct fields, return the pointer
