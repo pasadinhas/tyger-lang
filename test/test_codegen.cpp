@@ -139,7 +139,7 @@ static void test_variable_and_assignment() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let mut x = 10;\n"
+        "  var x = 10;\n"
         "  x = x + 5;\n"
         "  printf(\"%lld\\n\", x);\n"
         "}\n",
@@ -177,7 +177,7 @@ static void test_while_loop() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let mut n = 3;\n"
+        "  var n = 3;\n"
         "  while n > 0 {\n"
         "    printf(\"%lld\\n\", n);\n"
         "    n = n - 1;\n"
@@ -191,7 +191,7 @@ static void test_while_break() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let mut n = 5;\n"
+        "  var n = 5;\n"
         "  while n > 0 {\n"
         "    if n == 3 break;\n"
         "    printf(\"%lld\\n\", n);\n"
@@ -206,7 +206,7 @@ static void test_while_continue() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let mut n = 5;\n"
+        "  var n = 5;\n"
         "  while n > 0 {\n"
         "    n = n - 1;\n"
         "    if n == 3 continue;\n"
@@ -249,9 +249,9 @@ static void test_struct_mut_param_modifies_original() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Point { x: f64; y: f64; }\n"
-        "fn zero_x(mut p: Point) -> i64 { return 0; }\n"
+        "fn zero_x(p: mut Point) -> i64 { return 0; }\n"
         "fn main() -> i32 {\n"
-        "  let mut p = Point{x=5.0, y=9.0};\n"
+        "  var p = Point{x=5.0, y=9.0};\n"
         "  zero_x(p);\n"
         "  printf(\"%g %g\\n\", p.x, p.y);\n"
         "}\n",
@@ -300,7 +300,7 @@ static void test_struct_field_write() {    ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Point { x: f64; y: f64; }\n"
         "fn main() -> i32 {\n"
-        "  let mut p = Point{x=1.0, y=2.0};\n"
+        "  var p = Point{x=1.0, y=2.0};\n"
         "  p.x = 99.0;\n"
         "  printf(\"%g %g\\n\", p.x, p.y);\n"
         "}\n",
@@ -313,7 +313,7 @@ static void test_struct_field_compound_assign() {
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Counter { n: i64; }\n"
         "fn main() -> i32 {\n"
-        "  let mut c = Counter{n=10};\n"
+        "  var c = Counter{n=10};\n"
         "  c.n += 5;\n"
         "  printf(\"%lld\\n\", c.n);\n"
         "}\n",
@@ -327,7 +327,7 @@ static void test_struct_chained_field_write() {
         "struct Inner { v: i64; }\n"
         "struct Outer { inner: Inner; }\n"
         "fn main() -> i32 {\n"
-        "  let mut o = Outer{inner=Inner{v=1}};\n"
+        "  var o = Outer{inner=Inner{v=1}};\n"
         "  o.inner.v = 42;\n"
         "  printf(\"%lld\\n\", o.inner.v);\n"
         "}\n",
@@ -340,7 +340,7 @@ static void test_struct_multiple_field_writes() {
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Point { x: f64; y: f64; }\n"
         "fn main() -> i32 {\n"
-        "  let mut p = Point{x=0.0, y=0.0};\n"
+        "  var p = Point{x=0.0, y=0.0};\n"
         "  p.x = 3.0;\n"
         "  p.y = 4.0;\n"
         "  printf(\"%g %g\\n\", p.x, p.y);\n"
@@ -367,7 +367,7 @@ static void test_unwrap_reassigned_optional() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let mut x: ?i32 = none;\n"
+        "  var x: ?i32 = none;\n"
         "  x = 7;\n"
         "  printf(\"%d\\n\", x!);\n"
         "  return 0;\n"
@@ -413,8 +413,8 @@ static void test_linked_list_sum() {
         "  return alloc Node{value = val, next = head};\n"
         "}\n"
         "fn sum(head: ?&Node) -> i64 {\n"
-        "  let mut total: i64 = 0;\n"
-        "  let mut cur = head;\n"
+        "  var total: i64 = 0;\n"
+        "  var cur = head;\n"
         "  while cur != none {\n"
         "    total = total + cur!.value;\n"
         "    cur = cur!.next;\n"
@@ -422,7 +422,7 @@ static void test_linked_list_sum() {
         "  return total;\n"
         "}\n"
         "fn main() -> i32 {\n"
-        "  let mut list: ?&Node = none;\n"
+        "  var list: ?&Node = none;\n"
         "  list = prepend(list, 1);\n"
         "  list = prepend(list, 2);\n"
         "  list = prepend(list, 3);\n"
@@ -456,7 +456,7 @@ static void test_optional_value_compiles() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let mut x: ?i32 = 42;\n"
+        "  var x: ?i32 = 42;\n"
         "  x = none;\n"
         "  printf(\"ok\\n\");\n"
         "  return 0;\n"

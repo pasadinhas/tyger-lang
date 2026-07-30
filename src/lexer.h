@@ -20,6 +20,7 @@ typedef struct {
 typedef enum {
     // Keywords
     TK_LET,
+    TK_VAR,
     TK_MUT,
     TK_FN,
     TK_EXTERN,

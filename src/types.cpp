@@ -197,8 +197,14 @@ const char *type_to_string(const Type *type, Arena *arena) {
             return arena_copy_str(arena, buf, strlen(buf));
         }
 
-        case TY_STRUCT:
-            return arena_copy_str(arena, type->struct_.name.data, type->struct_.name.len);
+        case TY_STRUCT: {
+            const char *name = arena_copy_str(arena, type->struct_.name.data, type->struct_.name.len);
+            if (!type->struct_.mutable_) return name;
+            size_t len = type->struct_.name.len + 4; // "mut "
+            char *out = (char *)arena_alloc(arena, len + 1, 1);
+            snprintf(out, len + 1, "mut %s", name);
+            return out;
+        }
 
         case TY_UNTYPED_INT:   return "<integer>";
         case TY_UNTYPED_FLOAT: return "<float>";
@@ -214,8 +220,13 @@ const char *type_to_string(const Type *type, Arena *arena) {
         case TY_REF: {
             const char *inner = type_to_string(type->ref.inner, arena);
             size_t len = strlen(inner) + 1; // +1 for '&'
+            if (type->ref.mutable_) len += 4; // "mut "
             char *out = (char *)arena_alloc(arena, len + 1, 1);
-            snprintf(out, len + 1, "&%s", inner);
+            if (type->ref.mutable_) {
+                snprintf(out, len + 1, "mut &%s", inner);
+            } else {
+                snprintf(out, len + 1, "&%s", inner);
+            }
             return out;
         }
 
@@ -270,12 +281,14 @@ bool types_equal(const Type *a, const Type *b) {
             return true;
         }
         case TY_STRUCT:
-            // Struct identity is by name (nominal typing)
-            return sv_eq(a->struct_.name, b->struct_.name);
+            // Struct identity is by name and mutability
+            return sv_eq(a->struct_.name, b->struct_.name) &&
+                   a->struct_.mutable_ == b->struct_.mutable_;
         case TY_OPTIONAL:
             return types_equal(a->optional.inner, b->optional.inner);
         case TY_REF:
-            return types_equal(a->ref.inner, b->ref.inner);
+            return types_equal(a->ref.inner, b->ref.inner) &&
+                   a->ref.mutable_ == b->ref.mutable_;
         case TY_COUNT: break;
     }
     return false;
@@ -351,10 +364,25 @@ bool is_assignable(const Type *target, const Type *value) {
                types_equal(target, value);
     }
 
-    // &T is assignable to &T? (reference into optional reference)
+    // &T is assignable to ?&T (reference into optional reference)
+    // This also handles mut &T → ?&T and mut &T → ?mut &T
     if (target->kind == TY_OPTIONAL && target->optional.inner->kind == TY_REF) {
-        if (value->kind == TY_REF)
-            return types_equal(target->optional.inner, value);
+        if (value->kind == TY_REF) {
+            // The ref inner types must match; ignore mutability difference (mut &T → &T is fine)
+            return types_equal(target->optional.inner->ref.inner, value->ref.inner);
+        }
+    }
+
+    // mut &T is assignable to &T (downgrade mutability on ref)
+    if (target->kind == TY_REF && value->kind == TY_REF) {
+        if (value->ref.mutable_ && !target->ref.mutable_)
+            return types_equal(target->ref.inner, value->ref.inner);
+    }
+
+    // mut T (struct) is assignable to T (downgrade mutability on struct)
+    if (target->kind == TY_STRUCT && value->kind == TY_STRUCT) {
+        if (value->struct_.mutable_ && !target->struct_.mutable_)
+            return sv_eq(target->struct_.name, value->struct_.name);
     }
 
     // T? is NOT assignable to T without unwrapping
@@ -422,11 +450,12 @@ Type *make_ext_function_type(Arena *arena, TypeList params, Type *ret, bool vari
     return t;
 }
 
-Type *make_struct_type(Arena *arena, SV name, StructTypeFieldList fields) {
+Type *make_struct_type(Arena *arena, SV name, StructTypeFieldList fields, bool mutable_) {
     Type *t = arena_alloc_t(arena, Type);
-    t->kind           = TY_STRUCT;
-    t->struct_.name   = name;
-    t->struct_.fields = fields;
+    t->kind              = TY_STRUCT;
+    t->struct_.name      = name;
+    t->struct_.fields    = fields;
+    t->struct_.mutable_  = mutable_;
     return t;
 }
 
@@ -437,10 +466,11 @@ Type *make_optional_type(Arena *arena, Type *inner) {
     return t;
 }
 
-Type *make_ref_type(Arena *arena, Type *inner) {
+Type *make_ref_type(Arena *arena, Type *inner, bool mutable_) {
     Type *t = arena_alloc_t(arena, Type);
-    t->kind      = TY_REF;
-    t->ref.inner = inner;
+    t->kind          = TY_REF;
+    t->ref.inner     = inner;
+    t->ref.mutable_  = mutable_;
     return t;
 }
 

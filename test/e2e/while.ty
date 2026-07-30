@@ -1,7 +1,7 @@
 extern fn printf(fmt: ptr, ...) -> i32;
 
 fn main() -> i32 {
-  let mut n = 10;
+  var n = 10;
   while n > 0 {
     if n == 8 { n = n - 1; continue; }
     if n == 1 break;

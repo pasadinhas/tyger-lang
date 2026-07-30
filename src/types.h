@@ -78,12 +78,14 @@ typedef struct Type {
         struct {
             SV                  name;
             StructTypeFieldList fields;
+            bool                mutable_; // true if declared as mut Point
         } struct_;
         struct {
             struct Type *inner; // the wrapped type T in T?
         } optional;
         struct {
-            struct Type *inner; // the referenced type T in &T
+            struct Type *inner;   // the referenced type T in &T
+            bool         mutable_; // true if declared as mut &T
         } ref;
     };
 } Type;
@@ -149,13 +151,13 @@ Type *make_function_type(Arena *arena, TypeList params, BoolList mut_params, Typ
 Type *make_ext_function_type(Arena *arena, TypeList params, Type *ret, bool variadic);
 
 // Allocate a struct type from the arena.
-Type *make_struct_type(Arena *arena, SV name, StructTypeFieldList fields);
+Type *make_struct_type(Arena *arena, SV name, StructTypeFieldList fields, bool mutable_);
 
-// Allocate an optional type T? from the arena.
+// Allocate an optional type ?T from the arena.
 Type *make_optional_type(Arena *arena, Type *inner);
 
-// Allocate a reference type &T from the arena.
-Type *make_ref_type(Arena *arena, Type *inner);
+// Allocate a reference type &T or mut &T from the arena.
+Type *make_ref_type(Arena *arena, Type *inner, bool mutable_);
 
 // Look up a field by name in a struct type. Returns the field index, or -1 if not found.
 int struct_field_index(const Type *struct_type, SV field_name);

@@ -17,7 +17,7 @@ fn main() -> i32 {
   printf("unwrapped: %lld\n", b!);
 
   // Reassign to a value and unwrap
-  let mut c: ?i32 = none;
+  var c: ?i32 = none;
   c = 7;
   printf("reassigned and unwrapped: %d\n", c!);
 

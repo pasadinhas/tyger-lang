@@ -147,13 +147,7 @@ static bool parse_params(Parser *p, ParamList *out, bool is_extern, bool *out_va
             break;
         }
 
-        // Optional mut prefix: mut p: Point
-        bool param_mut = false;
-        if (parser_match(p, TK_MUT)) {
-            parser_eat(p);
-            param_mut = true;
-        }
-
+        // Parameter: name : type
         Token *name_tok = parser_expect(p, TK_IDENTIFIER, "expected parameter name");
         if (!name_tok) return false;
 
@@ -165,7 +159,7 @@ static bool parse_params(Parser *p, ParamList *out, bool is_extern, bool *out_va
         Param param;
         param.name      = name_tok->value;
         param.type_name = type_name;
-        param.mutable_  = param_mut;
+        param.mutable_  = false; // parameters are never rebound; mut is on the type
         param.loc       = name_tok->loc;
         da_push(out, param);
 
@@ -231,20 +225,16 @@ static Node *parse_function_decl(Parser *p) {
     return (Node *)node;
 }
 
-// let [mut] <name> [: <type>] = <expr>;
+// let <name> [: <type>] = <expr>;   — immutable binding
+// var <name> [: <type>] = <expr>;   — mutable binding (can rebind)
 static Node *parse_var_decl(Parser *p) {
-    Token *let_tok = parser_eat(p); // let
-
-    bool mutable_ = false;
-    if (parser_match(p, TK_MUT)) {
-        parser_eat(p);
-        mutable_ = true;
-    }
+    Token *decl_tok = parser_eat(p); // let or var
+    bool mutable_ = (decl_tok->type == TK_VAR);
 
     Token *name_tok = parser_expect(p, TK_IDENTIFIER, "expected variable name");
     if (!name_tok) return NULL;
 
-    AstVarDecl *node = ast_alloc(p->arena, AstVarDecl, NK_VAR_DECL, let_tok->loc);
+    AstVarDecl *node = ast_alloc(p->arena, AstVarDecl, NK_VAR_DECL, decl_tok->loc);
     node->name     = name_tok->value;
     node->mutable_ = mutable_;
 
@@ -426,6 +416,7 @@ static Node *parse_statement(Parser *p) {
         case TK_FN:     return parse_function_decl(p);
         case TK_STRUCT: return parse_struct_decl(p);
         case TK_LET:    return parse_var_decl(p);
+        case TK_VAR:    return parse_var_decl(p);
         case TK_RETURN: return parse_return(p);
         case TK_IF:     return parse_if(p);
         case TK_WHILE:  return parse_while(p);

@@ -106,34 +106,65 @@ static bool tc_node(Node *node, Context *ctx);
 //   "&Node"   -> ref(Node)
 //   "?&Node"  -> optional(ref(Node))
 //   "mut &Node" -> ref(Node)  (mut stripped)
+// Resolve a type name string into a Type*.
+// Syntax: [mut ] {? | &}* identifier
+// mut applies to the innermost meaningful type: the &T or the struct T.
+// Examples:
+//   "Point"      -> struct Point (immutable)
+//   "mut Point"  -> struct Point (mutable)
+//   "&Node"      -> ref to Node (immutable ref)
+//   "mut &Node"  -> ref to Node (mutable ref — can write fields)
+//   "?&Node"     -> optional ref to Node (immutable)
+//   "?mut &Node" -> NOT supported via parse_type_name (mut is always outermost prefix)
 static Type *resolve_type(Context *ctx, SV name) {
-    // Strip leading "mut " — mutability is tracked on the binding, not the type
+    // Strip leading "mut " and remember it
+    bool mutable_ = false;
     if (name.len > 4 &&
         name.data[0] == 'm' && name.data[1] == 'u' &&
         name.data[2] == 't' && name.data[3] == ' ') {
+        mutable_ = true;
         name = sv_from_parts(name.data + 4, name.len - 4);
     }
 
-    // Peel leading prefix decorators
+    // Peel optional prefix ? — mut does not apply to the optional wrapper itself
     if (name.len > 0 && name.data[0] == '?') {
         SV inner_name = sv_from_parts(name.data + 1, name.len - 1);
-        Type *inner = resolve_type(ctx, inner_name);
+        // Re-attach mut to the inner if present: "mut ?&Node" → "?" + resolve("mut &Node")
+        Type *inner;
+        if (mutable_) {
+            // Build "mut <inner_name>" and resolve recursively
+            size_t len = inner_name.len + 4;
+            char *buf = (char *)arena_alloc(ctx->arena, len + 1, 1);
+            memcpy(buf, "mut ", 4);
+            memcpy(buf + 4, inner_name.data, inner_name.len);
+            buf[len] = '\0';
+            inner = resolve_type(ctx, sv_from_parts(buf, len));
+        } else {
+            inner = resolve_type(ctx, inner_name);
+        }
         if (!inner) return NULL;
         return make_optional_type(ctx->arena, inner);
     }
 
+    // Peel reference prefix &
     if (name.len > 0 && name.data[0] == '&') {
         SV inner_name = sv_from_parts(name.data + 1, name.len - 1);
         Type *inner = resolve_type(ctx, inner_name);
         if (!inner) return NULL;
-        return make_ref_type(ctx->arena, inner);
+        return make_ref_type(ctx->arena, inner, mutable_);
     }
 
+    // Base type
     Type *t = type_from_sv(name);
-    if (t) return t;
-    // Check scope for struct types
+    if (t) return t; // primitives are never mutable (no fields)
+
+    // Struct type from scope
     t = scope_lookup(ctx, name);
-    if (t && t->kind == TY_STRUCT) return t;
+    if (t && t->kind == TY_STRUCT) {
+        if (!mutable_) return t; // immutable — return base type
+        // Mutable version: same struct, mutable_ = true
+        return make_struct_type(ctx->arena, t->struct_.name, t->struct_.fields, true);
+    }
     return NULL;
 }
 
@@ -185,7 +216,7 @@ static bool tc_program(AstProgram *node, Context *ctx) {
         // Register with an empty field list — fields filled in sub-pass B
         StructTypeFieldList empty_fields;
         empty_fields.data = NULL; empty_fields.len = 0; empty_fields.cap = 0;
-        Type *struct_type = make_struct_type(ctx->arena, sd->name, empty_fields);
+        Type *struct_type = make_struct_type(ctx->arena, sd->name, empty_fields, false);
         stmt->type = struct_type;
         if (!scope_declare(ctx, sd->name, struct_type, false, stmt->loc)) return false;
     }
@@ -404,7 +435,11 @@ static bool tc_function_decl(AstFunctionDecl *node, Context *ctx) {
         Type *pt = resolve_type(ctx, p->type_name);
         if (!pt) TC_ERR(ctx, p->loc, p->type_name.len,
                         "unknown parameter type '" SV_FMT "'", SV_ARG(p->type_name));
-        if (!scope_declare(ctx, p->name, pt, p->mutable_, p->loc)) return false;
+        // A parameter with a mut type (mut Point, mut &Node) is locally writable —
+        // declare it as mutable so field writes are allowed
+        bool param_writable = (pt->kind == TY_STRUCT && pt->struct_.mutable_) ||
+                              (pt->kind == TY_REF    && pt->ref.mutable_);
+        if (!scope_declare(ctx, p->name, pt, param_writable, p->loc)) return false;
     }
 
     bool ok = tc_node(node->body, ctx);
@@ -553,17 +588,18 @@ static bool tc_alloc_expr(AstAllocExpr *node, Context *ctx) {
                           ? struct_type->ref.inner
                           : struct_type->optional.inner;
         // init->type is the struct type set by tc_struct_literal
+        // Compare by name only — mutability differs (literal is always mut)
         if (struct_type && struct_type->kind == TY_STRUCT &&
-            node->init->type && !types_equal(struct_type, node->init->type))
+            node->init->type && node->init->type->kind == TY_STRUCT &&
+            !sv_eq(struct_type->struct_.name, node->init->type->struct_.name))
             TC_ERR(ctx, node->loc, node->type_name.len,
                    "alloc type '%s' does not match initialiser type '%s'",
                    type_to_string(inner, ctx->arena),
                    type_to_string(node->init->type, ctx->arena));
     }
 
-    // alloc T returns mut &T — represented as &T (mut is on the binding)
-    // If inner already has decorators (e.g. alloc &Node), just wrap in ref
-    node->type = make_ref_type(ctx->arena, inner);
+    // alloc T returns mut &T — mutable reference
+    node->type = make_ref_type(ctx->arena, inner, true);
     return true;
 }
 
@@ -673,27 +709,51 @@ static AstIdentifier *lvalue_root(Node *node) {
 }
 
 // Returns true if `node` is a valid, mutable lvalue.
-// Valid lvalues are: NK_IDENTIFIER and NK_FIELD_ACCESS chains rooted at an identifier.
-// In both cases the root identifier must have been declared `mut`.
+// - NK_IDENTIFIER: binding must be declared var (mutable_ in scope)
+// - NK_FIELD_ACCESS: the root variable must be var AND the struct/ref type must be mut
 static bool is_mutable_lvalue(Node *node, Context *ctx, Loc *err_loc, size_t *err_len,
                                const char **err_msg) {
-    AstIdentifier *root = lvalue_root(node);
-
-    if (!root) {
-        *err_loc = node->loc;
-        *err_len = 1;
-        *err_msg = "expression is not assignable";
-        return false;
+    if (node->kind == NK_IDENTIFIER) {
+        AstIdentifier *id = (AstIdentifier *)node;
+        if (!scope_is_mutable(ctx, id->name)) {
+            *err_loc = id->loc;
+            *err_len = id->name.len;
+            *err_msg = "cannot assign to immutable variable (declared with let)";
+            return false;
+        }
+        return true;
     }
 
-    if (!scope_is_mutable(ctx, root->name)) {
-        *err_loc = root->loc;
-        *err_len = root->name.len;
-        *err_msg = "cannot assign to immutable variable";
-        return false;
+    if (node->kind == NK_FIELD_ACCESS) {
+        AstFieldAccess *fa = (AstFieldAccess *)node;
+
+        // The object's type must have mut on it
+        Type *obj_type = fa->object->type;
+        // Auto-deref &T
+        if (obj_type && obj_type->kind == TY_REF) obj_type = obj_type->ref.inner;
+
+        if (!obj_type || !obj_type->struct_.mutable_) {
+            *err_loc = fa->loc;
+            *err_len = fa->field.len;
+            *err_msg = "cannot write field of non-mutable type (use mut T)";
+            return false;
+        }
+
+        // Also check that the root binding is var
+        AstIdentifier *root = lvalue_root(node);
+        if (root && !scope_is_mutable(ctx, root->name)) {
+            *err_loc = root->loc;
+            *err_len = root->name.len;
+            *err_msg = "cannot assign to immutable variable (declared with let)";
+            return false;
+        }
+        return true;
     }
 
-    return true;
+    *err_loc = node->loc;
+    *err_len = 1;
+    *err_msg = "expression is not assignable";
+    return false;
 }
 
 static bool tc_assignment_expr(AstAssignmentExpr *node, Context *ctx) {
@@ -748,22 +808,6 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
                        i + 1,
                        type_to_string(arg, ctx->arena),
                        type_to_string(param, ctx->arena));
-
-            // mut parameter check: can only pass a let mut variable to a mut param
-            bool param_is_mut = i < callee_type->function.mut_params.len &&
-                                 callee_type->function.mut_params.data[i];
-            if (param_is_mut) {
-                Node *arg_node = node->args.data[i];
-                if (arg_node->kind != NK_IDENTIFIER)
-                    TC_ERR(ctx, arg_node->loc, 1,
-                           "argument %zu: cannot pass a non-variable expression to a mut parameter",
-                           i + 1);
-                AstIdentifier *id = (AstIdentifier *)arg_node;
-                if (!scope_is_mutable(ctx, id->name))
-                    TC_ERR(ctx, arg_node->loc, id->name.len,
-                           "argument %zu: cannot pass immutable variable '" SV_FMT "' to mut parameter",
-                           i + 1, SV_ARG(id->name));
-            }
         }
 
         node->type = callee_type->function.ret;
@@ -866,7 +910,8 @@ static bool tc_struct_literal(AstStructLiteral *node, Context *ctx) {
                    type_to_string(expected, ctx->arena));
     }
 
-    node->type = struct_type;
+    node->type = make_struct_type(ctx->arena, struct_type->struct_.name,
+                                  struct_type->struct_.fields, true); // literals are mut
     return true;
 }
 
@@ -875,9 +920,14 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
 
     Type *obj_type = node->object->type;
 
-    // Auto-deref: &T behaves like T for field access
-    if (obj_type && obj_type->kind == TY_REF)
+    // Auto-deref &T — preserve mutability from the ref
+    bool parent_mutable = false;
+    if (obj_type && obj_type->kind == TY_REF) {
+        parent_mutable = obj_type->ref.mutable_;
         obj_type = obj_type->ref.inner;
+    } else if (obj_type && obj_type->kind == TY_STRUCT) {
+        parent_mutable = obj_type->struct_.mutable_;
+    }
 
     // &T? (or T?) requires unwrapping before field access
     if (obj_type && obj_type->kind == TY_OPTIONAL)
@@ -898,7 +948,15 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
                "struct '" SV_FMT "' has no field '" SV_FMT "'",
                SV_ARG(obj_type->struct_.name), SV_ARG(node->field));
 
-    node->type = struct_field_type(obj_type, idx);
+    Type *field_type = struct_field_type(obj_type, idx);
+
+    // Propagate mutability: accessing a struct field through a mutable parent
+    // makes that field's struct type mutable too
+    if (parent_mutable && field_type && field_type->kind == TY_STRUCT && !field_type->struct_.mutable_)
+        field_type = make_struct_type(ctx->arena, field_type->struct_.name,
+                                     field_type->struct_.fields, true);
+
+    node->type = field_type;
     return true;
 }
 

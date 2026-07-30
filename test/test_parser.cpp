@@ -65,7 +65,7 @@ static void test_var_decl_simple() {
 }
 
 static void test_var_decl_mutable() {
-    AstProgram *p = must_parse("let mut x = 1;");
+    AstProgram *p = must_parse("var x = 1;");
     ASSERT_NOT_NULL(p);
     AstVarDecl *decl = (AstVarDecl *)p->body.data[0];
     ASSERT(decl->mutable_);
@@ -404,12 +404,13 @@ static void test_field_access_chained() {
 // ---------------------------------------------------------------------------
 
 static void test_mut_param() {
-    AstProgram *p = must_parse("fn f(mut p: Point) -> i64 { return 0; }");
+    AstProgram *p = must_parse("fn f(p: mut Point) -> i64 { return 0; }");
     ASSERT_NOT_NULL(p);
     AstFunctionDecl *fn = (AstFunctionDecl *)p->body.data[0];
     ASSERT_EQ(1u, fn->params.len);
-    ASSERT(fn->params.data[0].mutable_);
     ASSERT(sv_eq_cstr(fn->params.data[0].name, "p"));
+    // mut is now part of the type name, not the param's mutable_ flag
+    ASSERT(sv_eq_cstr(fn->params.data[0].type_name, "mut Point"));
 }
 
 static void test_non_mut_param() {

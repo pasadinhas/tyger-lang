@@ -109,7 +109,7 @@ static void test_if_statement() {
 static void test_assignment() {
     ASSERT(tc_ok(
         "fn f() -> i64 {\n"
-        "  let mut x = 1;\n"
+        "  var x = 1;\n"
         "  x = 2;\n"
         "  return x;\n"
         "}\n"
@@ -147,7 +147,7 @@ static void test_node_type_annotated() {
 static void test_while_loop() {
     ASSERT(tc_ok(
         "fn f() -> i64 {\n"
-        "  let mut n = 10;\n"
+        "  var n = 10;\n"
         "  while n > 0 { n = n - 1; }\n"
         "  return n;\n"
         "}\n"
@@ -157,7 +157,7 @@ static void test_while_loop() {
 static void test_while_with_break_continue() {
     ASSERT(tc_ok(
         "fn f() -> i64 {\n"
-        "  let mut n = 10;\n"
+        "  var n = 10;\n"
         "  while n > 0 {\n"
         "    if n == 5 break;\n"
         "    if n == 8 continue;\n"
@@ -194,9 +194,9 @@ static void test_struct_field_access() {
 static void test_struct_mut_param_ok() {
     ASSERT(tc_ok(
         "struct Point { x: f64; y: f64; }\n"
-        "fn zero(mut p: Point) -> i64 { return 0; }\n"
+        "fn zero(p: mut Point) -> i64 { return 0; }\n"
         "fn main() -> i64 {\n"
-        "  let mut p = Point{x=1.0, y=2.0};\n"
+        "  var p = Point{x=1.0, y=2.0};\n"
         "  zero(p);\n"
         "  return 0;\n"
         "}\n"
@@ -219,7 +219,7 @@ static void test_struct_mut_field_write_ok() {
     ASSERT(tc_ok(
         "struct Point { x: f64; y: f64; }\n"
         "fn f() -> i64 {\n"
-        "  let mut p = Point{x=1.0, y=2.0};\n"
+        "  var p = Point{x=1.0, y=2.0};\n"
         "  p.x = 3.0;\n"
         "  return 0;\n"
         "}\n"
@@ -231,7 +231,7 @@ static void test_struct_chained_field_write_ok() {
         "struct Inner { v: i64; }\n"
         "struct Outer { inner: Inner; }\n"
         "fn f() -> i64 {\n"
-        "  let mut o = Outer{inner=Inner{v=1}};\n"
+        "  var o = Outer{inner=Inner{v=1}};\n"
         "  o.inner.v = 42;\n"
         "  return 0;\n"
         "}\n"
@@ -254,7 +254,7 @@ static void test_struct_field_type_mismatch_on_assign() {
     ASSERT(tc_fails(
         "struct Point { x: f64; y: f64; }\n"
         "fn f() -> i64 {\n"
-        "  let mut p = Point{x=1.0, y=2.0};\n"
+        "  var p = Point{x=1.0, y=2.0};\n"
         "  p.x = true;\n"  // type mismatch
         "  return 0;\n"
         "}\n"
@@ -312,11 +312,12 @@ static void test_error_struct_field_type_mismatch() {
 }
 
 static void test_error_pass_immut_to_mut_param() {
+    // Explicitly typed as immutable Point — cannot pass where mut Point expected
     ASSERT(tc_fails(
         "struct Point { x: f64; y: f64; }\n"
-        "fn zero(mut p: Point) -> i64 { return 0; }\n"
+        "fn zero(p: mut Point) -> i64 { return 0; }\n"
         "fn main() -> i64 {\n"
-        "  let p = Point{x=1.0, y=2.0};\n"  // immutable!
+        "  let p: Point = Point{x=1.0, y=2.0};\n"  // explicit immutable type
         "  zero(p);\n"
         "  return 0;\n"
         "}\n"
@@ -360,7 +361,7 @@ static void test_literal_pinned_in_call() {
 static void test_literal_pinned_in_assignment() {
     ASSERT(tc_ok(
         "fn f() -> i32 {\n"
-        "  let mut x: i32 = 0;\n"
+        "  var x: i32 = 0;\n"
         "  x = 5;\n"
         "  return x;\n"
         "}\n"
@@ -545,7 +546,7 @@ static void test_alloc_ref_assignable_to_optional_ref() {
     ASSERT(tc_ok(
         "struct Node { value: i64; next: ?&Node; }\n"
         "fn f() -> i32 {\n"
-        "  let mut head: ?&Node = none;\n"
+        "  var head: ?&Node = none;\n"
         "  head = alloc Node{value = 42, next = none};\n"
         "  return 0;\n"
         "}\n"
@@ -616,7 +617,7 @@ static void test_error_unwrap_result_wrong_type() {
 static void test_optional_var_decl_with_none() {
     ASSERT(tc_ok("let x: ?i64 = none;"));
     ASSERT(tc_ok("let x: ?boolean = none;"));
-    ASSERT(tc_ok("let mut x: ?i32 = none;"));
+    ASSERT(tc_ok("var x: ?i32 = none;"));
 }
 
 static void test_optional_var_decl_with_value() {
@@ -636,7 +637,7 @@ static void test_none_assigned_to_optional() {
     // none can be assigned to an existing optional variable
     ASSERT(tc_ok(
         "fn f() -> ?i64 {\n"
-        "  let mut x: ?i64 = 42;\n"
+        "  var x: ?i64 = 42;\n"
         "  x = none;\n"
         "  return x;\n"
         "}\n"
@@ -647,7 +648,7 @@ static void test_value_assigned_to_optional() {
     // A plain value can be assigned to an optional variable
     ASSERT(tc_ok(
         "fn f() -> ?i64 {\n"
-        "  let mut x: ?i64 = none;\n"
+        "  var x: ?i64 = none;\n"
         "  x = 99;\n"
         "  return x;\n"
         "}\n"

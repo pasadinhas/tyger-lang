@@ -9,9 +9,10 @@
 
 const char *token_type_name(TokenType type) {
     // If TK_COUNT changes, update this switch.
-    static_assert(TK_COUNT == 50, "token_type_name: token list changed, update this switch");
+    static_assert(TK_COUNT == 51, "token_type_name: token list changed, update this switch");
     switch (type) {
         case TK_LET:         return "let";
+        case TK_VAR:         return "var";
         case TK_MUT:         return "mut";
         case TK_FN:          return "fn";
         case TK_EXTERN:      return "extern";
@@ -265,7 +266,7 @@ LexResult lex(SV source, Arena *arena) {
         }
 
         // If TK_COUNT changes, update the matcher chain below.
-        static_assert(TK_COUNT == 50, "lex: token list changed, update the matcher chain");
+        static_assert(TK_COUNT == 51, "lex: token list changed, update the matcher chain");
 
         Loc tok_loc = current_loc(&l);
         Token tok;
@@ -288,6 +289,7 @@ LexResult lex(SV source, Arena *arena) {
         else if (try_keyword(&l, "true",     4, TK_TRUE,     &tok)) matched = true;
         else if (try_keyword(&l, "else",     4, TK_ELSE,     &tok)) matched = true;
         else if (try_keyword(&l, "let",      3, TK_LET,      &tok)) matched = true;
+        else if (try_keyword(&l, "var",      3, TK_VAR,      &tok)) matched = true;
         else if (try_keyword(&l, "mut",      3, TK_MUT,      &tok)) matched = true;
         else if (try_keyword(&l, "fn",       2, TK_FN,       &tok)) matched = true;
         else if (try_keyword(&l, "if",       2, TK_IF,       &tok)) matched = true;

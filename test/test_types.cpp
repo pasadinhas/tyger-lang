@@ -213,7 +213,7 @@ static void test_struct_type_to_string() {
     da_push(&fields, fx);
     da_push(&fields, fy);
 
-    Type *point = make_struct_type(&a, sv_from_cstr("Point"), fields);
+    Type *point = make_struct_type(&a, sv_from_cstr("Point"), fields, false);
     ASSERT_STR_EQ("Point", type_to_string(point, &a));
 
     arena_free(&a);
@@ -224,9 +224,9 @@ static void test_struct_types_equal_nominal() {
     arena_init(&a, 0);
 
     StructTypeFieldList f1 = {0}, f2 = {0};
-    Type *point1 = make_struct_type(&a, sv_from_cstr("Point"), f1);
-    Type *point2 = make_struct_type(&a, sv_from_cstr("Point"), f2);
-    Type *vec    = make_struct_type(&a, sv_from_cstr("Vec"),   f2);
+    Type *point1 = make_struct_type(&a, sv_from_cstr("Point"), f1, false);
+    Type *point2 = make_struct_type(&a, sv_from_cstr("Point"), f2, false);
+    Type *vec    = make_struct_type(&a, sv_from_cstr("Vec"),   f2, false);
 
     // Same name → equal (nominal typing)
     ASSERT(types_equal(point1, point2));
@@ -246,7 +246,7 @@ static void test_struct_field_index() {
     da_push(&fields, fx);
     da_push(&fields, fy);
 
-    Type *point = make_struct_type(&a, sv_from_cstr("Point"), fields);
+    Type *point = make_struct_type(&a, sv_from_cstr("Point"), fields, false);
     ASSERT_EQ(0, struct_field_index(point, sv_from_cstr("x")));
     ASSERT_EQ(1, struct_field_index(point, sv_from_cstr("y")));
     ASSERT_EQ(-1, struct_field_index(point, sv_from_cstr("z")));

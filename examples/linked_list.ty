@@ -14,8 +14,8 @@ fn prepend(head: ?&Node, val: i64) -> mut &Node {
 }
 
 fn sum(head: ?&Node) -> i64 {
-  let mut total: i64 = 0;
-  let mut cur = head;
+  var total: i64 = 0;
+  var cur = head;
   while cur != none {
     total = total + cur!.value;
     cur = cur!.next;
@@ -24,7 +24,7 @@ fn sum(head: ?&Node) -> i64 {
 }
 
 fn print_list(head: ?&Node) -> i32 {
-  let mut cur = head;
+  var cur = head;
   while cur != none {
     printf("%lld ", cur!.value);
     cur = cur!.next;
@@ -34,7 +34,7 @@ fn print_list(head: ?&Node) -> i32 {
 }
 
 fn free_list(head: ?&Node) -> i32 {
-  let mut cur = head;
+  var cur = head;
   while cur != none {
     let next = cur!.next;
     free cur!;
@@ -44,10 +44,16 @@ fn free_list(head: ?&Node) -> i32 {
 }
 
 fn main() -> i32 {
-  let mut list: ?&Node = none;
+  var list: ?&Node = none;
   list = prepend(list, 1);
   list = prepend(list, 2);
   list = prepend(list, 3);
+  list = prepend(list, 4);
+  list = prepend(list, 5);
+  list = prepend(list, 6);
+  list = prepend(list, 7);
+  list = prepend(list, 8);
+  list = prepend(list, 9);
 
   print_list(list);                       // 3 2 1
   printf("sum = %lld\n", sum(list));      // sum = 6
