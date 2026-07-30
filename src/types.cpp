@@ -360,6 +360,10 @@ bool is_assignable(const Type *target, const Type *value) {
 
     // T is assignable to T? (implicit wrapping)
     if (target->kind == TY_OPTIONAL) {
+        // Same optional type (or mut variant assignable to non-mut)
+        if (value->kind == TY_OPTIONAL) {
+            return is_assignable(target->optional.inner, value->optional.inner);
+        }
         return is_assignable(target->optional.inner, value) ||
                types_equal(target, value);
     }

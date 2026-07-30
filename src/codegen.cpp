@@ -270,8 +270,14 @@ static llvm::Value *gen_function_decl(Codegen &cg, AstFunctionDecl *node) {
         llvm_type(cg, ret_ty), param_types, false);
 
     std::string name(node->name.data, node->name.len);
-    llvm::Function *fn = llvm::Function::Create(
-        ft, llvm::Function::ExternalLinkage, name, cg.mod);
+    // Reuse forward declaration if already created in the pre-declaration pass
+    llvm::Function *fn = cg.mod.getFunction(name);
+    if (!fn) {
+        llvm::FunctionType *ft = llvm::FunctionType::get(
+            llvm_type(cg, ret_ty), param_types, false);
+        fn = llvm::Function::Create(
+            ft, llvm::Function::ExternalLinkage, name, cg.mod);
+    }
 
     // Name the parameters
     size_t idx = 0;
@@ -699,12 +705,15 @@ static llvm::Value *gen_lvalue_ptr(Codegen &cg, Node *node) {
             return nullptr;
         }
         llvm::AllocaInst *slot = it->second;
-        // Scalar: the alloca IS the storage pointer.
-        // Struct variable: the alloca holds a ptr-to-struct; load that pointer
-        // to get the struct's storage address.
+        // Struct variable: alloca holds a ptr-to-struct; load it to get storage address
         if (ident->type && ident->type->kind == TY_STRUCT) {
             return cg.builder.CreateLoad(
                 llvm::PointerType::getUnqual(cg.ctx), slot, name + ".sptr");
+        }
+        // Reference variable (&T / mut &T): alloca holds a pointer to T; load it
+        if (ident->type && ident->type->kind == TY_REF) {
+            return cg.builder.CreateLoad(
+                llvm::PointerType::getUnqual(cg.ctx), slot, name + ".rptr");
         }
         return slot;
     }
@@ -712,11 +721,18 @@ static llvm::Value *gen_lvalue_ptr(Codegen &cg, Node *node) {
     if (node->kind == NK_FIELD_ACCESS) {
         AstFieldAccess *fa = (AstFieldAccess *)node;
 
-        // Get a pointer to the containing struct
-        llvm::Value *obj_ptr = gen_lvalue_ptr(cg, fa->object);
+        // Get a pointer to the containing struct.
+        // For unwrap expressions (e.g. cur!.field), gen the unwrap to get the pointer.
+        llvm::Value *obj_ptr = nullptr;
+        if (fa->object->kind == NK_UNWRAP_EXPR) {
+            // The unwrap gives us a &T (pointer); use it directly as the struct ptr
+            obj_ptr = gen_node(cg, fa->object);
+        } else {
+            obj_ptr = gen_lvalue_ptr(cg, fa->object);
+        }
         if (!obj_ptr) return nullptr;
 
-        // Auto-deref &T
+        // Auto-deref &T — obj_ptr is already the struct pointer for refs
         Type *struct_type = fa->object->type;
         if (struct_type && struct_type->kind == TY_REF)
             struct_type = struct_type->ref.inner;
@@ -1003,17 +1019,50 @@ static llvm::Value *gen_node(Codegen &cg, Node *node) {
     switch (node->kind) {
         case NK_PROGRAM: {
             AstProgram *p = (AstProgram *)node;
-            // First pass: register all struct types so function decls can reference them
+            // Pass 1: register all struct types
             for (size_t i = 0; i < p->body.len; i++) {
                 if (p->body.data[i]->kind == NK_STRUCT_DECL) {
                     gen_node(cg, p->body.data[i]);
                     if (cg.errbuf[0]) return nullptr;
                 }
             }
-            // Second pass: everything else
+            // Pass 2: forward-declare all functions (extern and Tyger) so that
+            // forward calls work regardless of source order
             for (size_t i = 0; i < p->body.len; i++) {
-                if (p->body.data[i]->kind != NK_STRUCT_DECL) {
-                    gen_node(cg, p->body.data[i]);
+                Node *stmt = p->body.data[i];
+                if (stmt->kind == NK_EXTERN_FUNCTION_DECL) {
+                    gen_node(cg, stmt);
+                    if (cg.errbuf[0]) return nullptr;
+                } else if (stmt->kind == NK_FUNCTION_DECL) {
+                    // Declare the function signature only (no body yet)
+                    AstFunctionDecl *fn = (AstFunctionDecl *)stmt;
+                    Type *fn_tyger_type = fn->type;
+                    std::vector<llvm::Type *> param_types;
+                    for (size_t j = 0; j < fn->params.len; j++) {
+                        Type *pt = NULL;
+                        if (fn_tyger_type && fn_tyger_type->kind == TY_FUNCTION &&
+                            j < fn_tyger_type->function.params.len)
+                            pt = fn_tyger_type->function.params.data[j];
+                        if (!pt) pt = type_from_sv(fn->params.data[j].type_name);
+                        param_types.push_back(llvm_type(cg, pt));
+                    }
+                    Type *ret_ty = NULL;
+                    if (fn_tyger_type && fn_tyger_type->kind == TY_FUNCTION)
+                        ret_ty = fn_tyger_type->function.ret;
+                    if (!ret_ty) ret_ty = type_from_sv(fn->return_type_name);
+                    llvm::FunctionType *ft = llvm::FunctionType::get(
+                        llvm_type(cg, ret_ty), param_types, false);
+                    std::string fname(fn->name.data, fn->name.len);
+                    if (!cg.mod.getFunction(fname))
+                        llvm::Function::Create(ft, llvm::Function::ExternalLinkage,
+                                               fname, cg.mod);
+                }
+            }
+            // Pass 3: generate function bodies and everything else
+            for (size_t i = 0; i < p->body.len; i++) {
+                Node *stmt = p->body.data[i];
+                if (stmt->kind != NK_STRUCT_DECL && stmt->kind != NK_EXTERN_FUNCTION_DECL) {
+                    gen_node(cg, stmt);
                     if (cg.errbuf[0]) return nullptr;
                 }
             }

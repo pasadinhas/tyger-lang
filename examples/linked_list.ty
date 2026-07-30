@@ -1,8 +1,40 @@
 extern fn printf(fmt: ptr, ...) -> i32;
 
+struct Linked_List {
+  head: mut ?&Node;
+  tail: mut ?&Node;
+  size: i32;
+}
+
 struct Node {
   value: i64;
   next:  ?&Node;
+}
+
+fn make_linked_list() -> mut &Linked_List {
+  return alloc Linked_List{head=none, tail=none, size=0};
+}
+
+fn ll_append(ll: mut &Linked_List, val: i64) -> i64 {
+  let node = make_node(val);
+  if ll.head == none {
+    ll.head = node;
+  }
+  if ll.tail != none {
+    ll.tail!.next = node;
+  }
+  ll.tail = node;
+  ll.size = ll.size + 1;
+  return val;
+}
+
+fn ll_sum(ll: &Linked_List) -> i64 {
+  return sum(ll.head);
+}
+
+fn ll_print(ll: &Linked_List) -> i64 {
+  print_list(ll.head);
+  return 0;
 }
 
 fn make_node(val: i64) -> mut &Node {
@@ -55,8 +87,18 @@ fn main() -> i32 {
   list = prepend(list, 8);
   list = prepend(list, 9);
 
-  print_list(list);                       // 3 2 1
-  printf("sum = %lld\n", sum(list));      // sum = 6
+  print_list(list);
+  printf("sum = %lld\n", sum(list));
+
+  let ll = make_linked_list();
+  var n = 1;
+  while n <= 9 {
+    ll_append(ll, n);
+    n = n + 1;
+  }
+
+  ll_print(ll);
+  printf("ll_sum = %lld\n", ll_sum(ll));
 
   free_list(list);
   return 0;

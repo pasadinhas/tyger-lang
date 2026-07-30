@@ -727,12 +727,18 @@ static bool is_mutable_lvalue(Node *node, Context *ctx, Loc *err_loc, size_t *er
     if (node->kind == NK_FIELD_ACCESS) {
         AstFieldAccess *fa = (AstFieldAccess *)node;
 
-        // The object's type must have mut on it
+        // The object's type must allow field writes.
+        // For &T: the ref itself must be mut (&T with mutable_=true)
+        // For T (struct): the struct type must be mut
         Type *obj_type = fa->object->type;
-        // Auto-deref &T
-        if (obj_type && obj_type->kind == TY_REF) obj_type = obj_type->ref.inner;
+        bool type_mutable = false;
+        if (obj_type && obj_type->kind == TY_REF) {
+            type_mutable = obj_type->ref.mutable_;
+        } else if (obj_type && obj_type->kind == TY_STRUCT) {
+            type_mutable = obj_type->struct_.mutable_;
+        }
 
-        if (!obj_type || !obj_type->struct_.mutable_) {
+        if (!type_mutable) {
             *err_loc = fa->loc;
             *err_len = fa->field.len;
             *err_msg = "cannot write field of non-mutable type (use mut T)";
