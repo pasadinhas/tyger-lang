@@ -98,14 +98,14 @@ static Type *current_return_type(Context *ctx) {
 
 static bool tc_node(Node *node, Context *ctx);
 
-// Resolve a type name: first try primitives, then scope (for struct types).
-// Handles optional suffix T?, reference prefix &T, and mut &T.
-// Encoding convention (produced by parse_type_name):
-//   "i64?"       → optional i64
-//   "&Node"      → ref to Node
-//   "&Node?"     → optional ref to Node  (i.e. (&Node)?)
-//   "mut &Node"  → ref to Node (mut is a binding qualifier, not a type distinction)
-//   "mut &Node?" → optional ref to Node
+// Resolve a type name string into a Type*.
+// Syntax: [mut ] {? | &}* identifier
+// mut is stripped (tracked on binding, not type).
+// Prefix decorators are peeled left to right:
+//   "?i64"    -> optional(i64)
+//   "&Node"   -> ref(Node)
+//   "?&Node"  -> optional(ref(Node))
+//   "mut &Node" -> ref(Node)  (mut stripped)
 static Type *resolve_type(Context *ctx, SV name) {
     // Strip leading "mut " — mutability is tracked on the binding, not the type
     if (name.len > 4 &&
@@ -114,15 +114,14 @@ static Type *resolve_type(Context *ctx, SV name) {
         name = sv_from_parts(name.data + 4, name.len - 4);
     }
 
-    // Check for optional suffix T? (must be checked before & prefix to handle &T?)
-    if (name.len > 0 && name.data[name.len - 1] == '?') {
-        SV inner_name = sv_from_parts(name.data, name.len - 1);
+    // Peel leading prefix decorators
+    if (name.len > 0 && name.data[0] == '?') {
+        SV inner_name = sv_from_parts(name.data + 1, name.len - 1);
         Type *inner = resolve_type(ctx, inner_name);
         if (!inner) return NULL;
         return make_optional_type(ctx->arena, inner);
     }
 
-    // Check for reference prefix &T
     if (name.len > 0 && name.data[0] == '&') {
         SV inner_name = sv_from_parts(name.data + 1, name.len - 1);
         Type *inner = resolve_type(ctx, inner_name);

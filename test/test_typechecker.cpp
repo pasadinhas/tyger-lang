@@ -480,7 +480,7 @@ static void test_ref_optional() {
     // &T? is valid — optional reference
     ASSERT(tc_ok(
         "struct Node { value: i64; }\n"
-        "fn maybe(n: &Node?) -> &Node? { return n; }\n"
+        "fn maybe(n: ?&Node) -> ?&Node { return n; }\n"
     ));
 }
 
@@ -496,14 +496,14 @@ static void test_error_ref_optional_field_access_rejected() {
     // Field access on &T? requires unwrap first
     ASSERT(tc_fails(
         "struct Point { x: i64; y: i64; }\n"
-        "fn get_x(p: &Point?) -> i64 { return p.x; }\n"
+        "fn get_x(p: ?&Point) -> i64 { return p.x; }\n"
     ));
 }
 
 static void test_none_in_struct_literal_field() {
     // none used as a struct literal field value should be pinned to the field type
     ASSERT(tc_ok(
-        "struct Node { value: i64; next: &Node?; }\n"
+        "struct Node { value: i64; next: ?&Node; }\n"
         "fn f() -> i32 {\n"
         "  let n = Node{value = 1, next = none};\n"
         "  return 0;\n"
@@ -530,25 +530,25 @@ static void test_unwrap_optional_gives_inner_type() {
     // x! where x:i64? gives i64
     ASSERT(tc_ok(
         "fn f() -> i64 {\n"
-        "  let x: i64? = 42;\n"
+        "  let x: ?i64 = 42;\n"
         "  return x!;\n"
         "}\n"
     ));
 }
 
 static void test_unwrap_ref_optional() {
-    // n! where n:&Node? gives &Node
+    // n! where n:?&Node gives &Node
     ASSERT(tc_ok(
-        "struct Node { value: i64; next: &Node?; }\n"
-        "fn get(n: &Node?) -> &Node { return n!; }\n"
+        "struct Node { value: i64; next: ?&Node; }\n"
+        "fn get(n: ?&Node) -> &Node { return n!; }\n"
     ));
 }
 
 static void test_unwrap_chained_field_access() {
-    // n!.value where n:&Node? — unwrap then field access
+    // n!.value where n:?&Node — unwrap then field access
     ASSERT(tc_ok(
-        "struct Node { value: i64; next: &Node?; }\n"
-        "fn get_val(n: &Node?) -> i64 { return n!.value; }\n"
+        "struct Node { value: i64; next: ?&Node; }\n"
+        "fn get_val(n: ?&Node) -> i64 { return n!.value; }\n"
     ));
 }
 
@@ -567,7 +567,7 @@ static void test_error_unwrap_result_wrong_type() {
     ASSERT(tc_fails(
         "fn want_i32(x: i32) -> i32 { return x; }\n"
         "fn f() -> i32 {\n"
-        "  let x: i64? = 42;\n"
+        "  let x: ?i64 = 42;\n"
         "  return want_i32(x!);\n"
         "}\n"
     ));
@@ -578,29 +578,29 @@ static void test_error_unwrap_result_wrong_type() {
 // ---------------------------------------------------------------------------
 
 static void test_optional_var_decl_with_none() {
-    ASSERT(tc_ok("let x: i64? = none;"));
-    ASSERT(tc_ok("let x: boolean? = none;"));
-    ASSERT(tc_ok("let mut x: i32? = none;"));
+    ASSERT(tc_ok("let x: ?i64 = none;"));
+    ASSERT(tc_ok("let x: ?boolean = none;"));
+    ASSERT(tc_ok("let mut x: ?i32 = none;"));
 }
 
 static void test_optional_var_decl_with_value() {
     // T is assignable to T?
-    ASSERT(tc_ok("let x: i64? = 42;"));
-    ASSERT(tc_ok("let x: i32? = 7;"));
+    ASSERT(tc_ok("let x: ?i64 = 42;"));
+    ASSERT(tc_ok("let x: ?i32 = 7;"));
 }
 
 static void test_optional_param_and_return() {
     // Optional as parameter type and return type
     ASSERT(tc_ok(
-        "fn maybe(x: i64?) -> i64? { return x; }\n"
+        "fn maybe(x: ?i64) -> ?i64 { return x; }\n"
     ));
 }
 
 static void test_none_assigned_to_optional() {
     // none can be assigned to an existing optional variable
     ASSERT(tc_ok(
-        "fn f() -> i64? {\n"
-        "  let mut x: i64? = 42;\n"
+        "fn f() -> ?i64 {\n"
+        "  let mut x: ?i64 = 42;\n"
         "  x = none;\n"
         "  return x;\n"
         "}\n"
@@ -610,8 +610,8 @@ static void test_none_assigned_to_optional() {
 static void test_value_assigned_to_optional() {
     // A plain value can be assigned to an optional variable
     ASSERT(tc_ok(
-        "fn f() -> i64? {\n"
-        "  let mut x: i64? = none;\n"
+        "fn f() -> ?i64 {\n"
+        "  let mut x: ?i64 = none;\n"
         "  x = 99;\n"
         "  return x;\n"
         "}\n"
@@ -628,7 +628,7 @@ static void test_error_optional_not_assignable_to_inner() {
     ASSERT(tc_fails(
         "fn want_int(x: i64) -> i64 { return x; }\n"
         "fn f() -> i64 {\n"
-        "  let x: i64? = 42;\n"
+        "  let x: ?i64 = 42;\n"
         "  return want_int(x);\n"
         "}\n"
     ));

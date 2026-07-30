@@ -53,57 +53,56 @@ static Node *parse_expression(Parser *p);
 static Node *parse_block(Parser *p);
 
 // ---------------------------------------------------------------------------
-// Type name parsing: [mut] [&] <identifier>[?]
-// Reads a type name and returns it as a SV, arena-allocated when needed.
-// Handles: T, T?, &T, &T?, mut &T, mut &T?
+// Type name parsing: [mut] {? | &}* <identifier>
+//
+// `mut` is optional and always first — it means the referenced value is
+// mutable. Then zero or more prefix decorators (? for optional, & for
+// reference), then a base type identifier.
+//
+// Examples:  i64, ?i64, &Node, mut &Node, ?&Node, mut ?&Node
+//
+// The encoded SV passed to resolve_type uses the same syntax, e.g.:
+//   "?i64", "&Node", "?&Node", "mut &Node", "mut ?&Node"
 // ---------------------------------------------------------------------------
 
 static bool parse_type_name(Parser *p, SV *out, const char *err_msg) {
-    bool has_mut = false;
-    bool has_ref = false;
-
     // Optional leading 'mut'
+    bool has_mut = false;
     if (parser_match(p, TK_MUT)) {
         parser_eat(p);
         has_mut = true;
     }
 
-    // Optional leading '&'
-    if (parser_match(p, TK_AMPERSAND)) {
-        parser_eat(p);
-        has_ref = true;
+    // Consume prefix decorators: ? and & in any combination
+    char prefix[16];
+    int  prefix_len = 0;
+    while (parser_match(p, TK_QUESTION) || parser_match(p, TK_AMPERSAND)) {
+        if (prefix_len >= (int)(sizeof(prefix) - 1)) {
+            snprintf(p->errbuf, sizeof(p->errbuf), "too many type decorators");
+            return false;
+        }
+        Token *tok = parser_eat(p);
+        prefix[prefix_len++] = (tok->type == TK_QUESTION) ? '?' : '&';
     }
 
     Token *type_tok = parser_expect(p, TK_IDENTIFIER, err_msg);
     if (!type_tok) return false;
 
-    // Optional trailing '?'
-    bool has_opt = false;
-    if (parser_match(p, TK_QUESTION)) {
-        parser_eat(p);
-        has_opt = true;
-    }
-
-    // If plain identifier with no decorators, return the token's SV directly
-    if (!has_mut && !has_ref && !has_opt) {
+    // Plain identifier with no decorators — return token SV directly
+    if (!has_mut && prefix_len == 0) {
         *out = type_tok->value;
         return true;
     }
 
-    // Build "mut &TypeName?" as needed — all combinations
-    // Format: [mut ][&]TypeName[?]
-    size_t len = type_tok->value.len;
-    if (has_ref) len += 1; // '&'
-    if (has_opt) len += 1; // '?'
-    if (has_mut) len += 4; // "mut "
-
+    // Build "mut prefixesTypeName"
+    size_t mut_extra = has_mut ? 4 : 0; // "mut "
+    size_t len = mut_extra + (size_t)prefix_len + type_tok->value.len;
     char *buf = (char *)arena_alloc(p->arena, len + 1, 1);
     size_t pos = 0;
     if (has_mut) { memcpy(buf + pos, "mut ", 4); pos += 4; }
-    if (has_ref) { buf[pos++] = '&'; }
+    memcpy(buf + pos, prefix, (size_t)prefix_len); pos += (size_t)prefix_len;
     memcpy(buf + pos, type_tok->value.data, type_tok->value.len);
     pos += type_tok->value.len;
-    if (has_opt) { buf[pos++] = '?'; }
     buf[pos] = '\0';
 
     *out = sv_from_parts(buf, len);

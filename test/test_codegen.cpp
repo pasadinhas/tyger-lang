@@ -354,7 +354,7 @@ static void test_unwrap_value_optional() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let x: i64? = 99;\n"
+        "  let x: ?i64 = 99;\n"
         "  printf(\"%lld\\n\", x!);\n"
         "  return 0;\n"
         "}\n",
@@ -367,7 +367,7 @@ static void test_unwrap_reassigned_optional() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let mut x: i32? = none;\n"
+        "  let mut x: ?i32 = none;\n"
         "  x = 7;\n"
         "  printf(\"%d\\n\", x!);\n"
         "  return 0;\n"
@@ -386,7 +386,7 @@ static void test_optional_none_literal_compiles() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let x: i64? = none;\n"
+        "  let x: ?i64 = none;\n"
         "  printf(\"ok\\n\");\n"
         "  return 0;\n"
         "}\n",
@@ -399,7 +399,7 @@ static void test_optional_value_compiles() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let mut x: i32? = 42;\n"
+        "  let mut x: ?i32 = 42;\n"
         "  x = none;\n"
         "  printf(\"ok\\n\");\n"
         "  return 0;\n"

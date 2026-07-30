@@ -2,7 +2,7 @@ extern fn printf(fmt: ptr, ...) -> i32;
 
 // Reference types: &T is a heap-allocated reference to T.
 // Field access on &T auto-derefs — you write p.x, not (*p).x.
-// &T? is an optional reference; use ! to force-unwrap before field access.
+// ?&T is an optional reference; use ! to force-unwrap before field access.
 // alloc / free come in Phase 4; for now we demonstrate the type system
 // with stack-allocated structs passed as non-references.
 
@@ -13,7 +13,7 @@ struct Point {
 
 struct Node {
   value: i64;
-  next:  &Node?;
+  next:  ?&Node;
 }
 
 // Accept a reference to a Point and read its fields — auto-deref at work
@@ -28,13 +28,13 @@ fn identity_point(p: &Point) -> &Point {
 }
 
 // Optional reference: use ! to unwrap, then access the field
-fn node_value(n: &Node?) -> i64 {
+fn node_value(n: ?&Node) -> i64 {
   return n!.value;
 }
 
 // Chain: unwrap an optional reference, access a field that is itself optional,
 // then unwrap that too
-fn next_value(n: &Node?) -> i64 {
+fn next_value(n: ?&Node) -> i64 {
   return n!.next!.value;
 }
 
