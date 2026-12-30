@@ -98,76 +98,6 @@ static Type *current_return_type(Context *ctx) {
 
 static bool tc_node(Node *node, Context *ctx);
 
-// Resolve a type name string into a Type*.
-// Syntax: [mut ] {? | &}* identifier
-// mut is stripped (tracked on binding, not type).
-// Prefix decorators are peeled left to right:
-//   "?i64"    -> optional(i64)
-//   "&Node"   -> ref(Node)
-//   "?&Node"  -> optional(ref(Node))
-//   "mut &Node" -> ref(Node)  (mut stripped)
-// Resolve a type name string into a Type*.
-// Syntax: [mut ] {? | &}* identifier
-// mut applies to the innermost meaningful type: the &T or the struct T.
-// Examples:
-//   "Point"      -> struct Point (immutable)
-//   "mut Point"  -> struct Point (mutable)
-//   "&Node"      -> ref to Node (immutable ref)
-//   "mut &Node"  -> ref to Node (mutable ref — can write fields)
-//   "?&Node"     -> optional ref to Node (immutable)
-//   "?mut &Node" -> NOT supported via parse_type_name (mut is always outermost prefix)
-static Type *resolve_type(Context *ctx, SV name) {
-    // Strip leading "mut " and remember it
-    bool mutable_ = false;
-    if (name.len > 4 &&
-        name.data[0] == 'm' && name.data[1] == 'u' &&
-        name.data[2] == 't' && name.data[3] == ' ') {
-        mutable_ = true;
-        name = sv_from_parts(name.data + 4, name.len - 4);
-    }
-
-    // Peel optional prefix ? — mut does not apply to the optional wrapper itself
-    if (name.len > 0 && name.data[0] == '?') {
-        SV inner_name = sv_from_parts(name.data + 1, name.len - 1);
-        // Re-attach mut to the inner if present: "mut ?&Node" → "?" + resolve("mut &Node")
-        Type *inner;
-        if (mutable_) {
-            // Build "mut <inner_name>" and resolve recursively
-            size_t len = inner_name.len + 4;
-            char *buf = (char *)arena_alloc(ctx->arena, len + 1, 1);
-            memcpy(buf, "mut ", 4);
-            memcpy(buf + 4, inner_name.data, inner_name.len);
-            buf[len] = '\0';
-            inner = resolve_type(ctx, sv_from_parts(buf, len));
-        } else {
-            inner = resolve_type(ctx, inner_name);
-        }
-        if (!inner) return NULL;
-        return make_optional_type(ctx->arena, inner);
-    }
-
-    // Peel reference prefix &
-    if (name.len > 0 && name.data[0] == '&') {
-        SV inner_name = sv_from_parts(name.data + 1, name.len - 1);
-        Type *inner = resolve_type(ctx, inner_name);
-        if (!inner) return NULL;
-        return make_ref_type(ctx->arena, inner, mutable_);
-    }
-
-    // Base type
-    Type *t = type_from_sv(name);
-    if (t) return t; // primitives are never mutable (no fields)
-
-    // Struct type from scope
-    t = scope_lookup(ctx, name);
-    if (t && t->kind == TY_STRUCT) {
-        if (!mutable_) return t; // immutable — return base type
-        // Mutable version: same struct, mutable_ = true
-        return make_struct_type(ctx->arena, t->struct_.name, t->struct_.fields, true);
-    }
-    return NULL;
-}
-
 // ---------------------------------------------------------------------------
 // Error helper
 // ---------------------------------------------------------------------------
@@ -179,6 +109,64 @@ static Type *resolve_type(Context *ctx, SV name) {
         (ctx)->errlen = (uint32_t)(len); \
         return false; \
     } while (0)
+
+// Same as TC_ERR, for functions that return a pointer.
+#define TC_ERR_NULL(ctx, loc, len, fmt, ...) \
+    do { \
+        snprintf((ctx)->errbuf, sizeof((ctx)->errbuf), \
+                 "[%u:%u:%u] " fmt, (loc).line, (loc).col, (uint32_t)(len), ##__VA_ARGS__); \
+        (ctx)->errlen = (uint32_t)(len); \
+        return NULL; \
+    } while (0)
+
+// ---------------------------------------------------------------------------
+// Type resolution: TypeExpr → Type*
+//
+//   NAME      primitive or struct (non-mut)
+//   MUT T     T must be a struct; its contents become writable
+//   &T        reference to T (so &mut Point is a reference to a mut Point)
+//   T?        optional T
+//
+// Returns NULL with ctx->errbuf set on failure.
+// ---------------------------------------------------------------------------
+
+static Type *resolve_type(Context *ctx, const TypeExpr *te) {
+    switch (te->kind) {
+        case TE_NAME: {
+            Type *t = type_from_sv(te->name);
+            if (t) return t;
+            t = scope_lookup(ctx, te->name);
+            if (t && t->kind == TY_STRUCT) return t; // the declared (non-mut) struct
+            TC_ERR_NULL(ctx, te->loc, te->name.len,
+                        "unknown type '" SV_FMT "'", SV_ARG(te->name));
+        }
+        case TE_MUT: {
+            Type *inner = resolve_type(ctx, te->inner);
+            if (!inner) return NULL;
+            if (inner->kind == TY_STRUCT)
+                return struct_with_mutability(ctx->arena, inner, true);
+            if (inner->kind == TY_REF)
+                TC_ERR_NULL(ctx, te->loc, 3,
+                            "'mut' cannot apply to a reference: write '&mut T' to make "
+                            "the referenced value writable");
+            TC_ERR_NULL(ctx, te->loc, 3,
+                        "'mut' only applies to struct types, not '%s' (use var to "
+                        "allow rebinding)",
+                        type_to_string(inner, ctx->arena));
+        }
+        case TE_REF: {
+            Type *inner = resolve_type(ctx, te->inner);
+            if (!inner) return NULL;
+            return make_ref_type(ctx->arena, inner);
+        }
+        case TE_OPTIONAL: {
+            Type *inner = resolve_type(ctx, te->inner);
+            if (!inner) return NULL;
+            return make_optional_type(ctx->arena, inner);
+        }
+    }
+    TC_ERR_NULL(ctx, te->loc, 1, "internal: unknown type expression kind");
+}
 
 // ---------------------------------------------------------------------------
 // Individual node typecheckers
@@ -205,7 +193,7 @@ static uint32_t node_span(const Node *node) {
 }
 
 static bool tc_program(AstProgram *node, Context *ctx) {
-    static_assert(NK_COUNT == 24, "tc_program: NodeKind changed");
+    static_assert(NK_COUNT == 25, "tc_program: NodeKind changed");
 
     // First pass, sub-pass A: register all struct names as empty types so that
     // self-referential and mutually-referential struct fields can resolve them.
@@ -230,13 +218,12 @@ static bool tc_program(AstProgram *node, Context *ctx) {
         Type *struct_type = stmt->type; // registered in sub-pass A
         for (size_t f = 0; f < sd->fields.len; f++) {
             StructField *sf = &sd->fields.data[f];
-            Type *ft = resolve_type(ctx, sf->type_name);
-            if (!ft) TC_ERR(ctx, sf->loc, sf->type_name.len,
-                            "unknown field type '" SV_FMT "'", SV_ARG(sf->type_name));
+            Type *ft = resolve_type(ctx, sf->type);
+            if (!ft) return false;
             StructTypeField stf;
             stf.name = sf->name;
             stf.type = ft;
-            da_push(&struct_type->struct_.fields, stf);
+            da_push(struct_type->struct_.fields, stf);
         }
     }
 
@@ -246,23 +233,18 @@ static bool tc_program(AstProgram *node, Context *ctx) {
 
         if (stmt->kind == NK_FUNCTION_DECL) {
             AstFunctionDecl *fn = (AstFunctionDecl *)stmt;
-            Type *ret = resolve_type(ctx, fn->return_type_name);
-            if (!ret) TC_ERR(ctx, fn->loc, fn->return_type_name.len,
-                             "unknown return type '" SV_FMT "'", SV_ARG(fn->return_type_name));
+            Type *ret = resolve_type(ctx, fn->return_type);
+            if (!ret) return false;
 
             TypeList params;
             params.data = NULL; params.len = 0; params.cap = 0;
             BoolList mut_params;
             mut_params.data = NULL; mut_params.len = 0; mut_params.cap = 0;
             for (size_t p = 0; p < fn->params.len; p++) {
-                Type *pt = resolve_type(ctx, fn->params.data[p].type_name);
-                if (!pt) TC_ERR(ctx, fn->params.data[p].loc,
-                                fn->params.data[p].type_name.len,
-                                "unknown parameter type '" SV_FMT "'",
-                                SV_ARG(fn->params.data[p].type_name));
+                Type *pt = resolve_type(ctx, fn->params.data[p].type);
+                if (!pt) return false;
                 da_push(&params, pt);
-                bool is_mut = fn->params.data[p].mutable_;
-                da_push(&mut_params, is_mut);
+                da_push(&mut_params, false); // parameters can't be rebound
             }
             Type *fn_type = make_function_type(ctx->arena, params, mut_params, ret);
             if (!scope_declare(ctx, fn->name, fn_type, false, fn->loc)) return false;
@@ -271,22 +253,19 @@ static bool tc_program(AstProgram *node, Context *ctx) {
 
         if (stmt->kind == NK_EXTERN_FUNCTION_DECL) {
             AstExternFunctionDecl *fn = (AstExternFunctionDecl *)stmt;
-            Type *ret = resolve_type(ctx, fn->return_type_name);
-            if (!ret) TC_ERR(ctx, fn->loc, fn->return_type_name.len,
-                             "unknown return type '" SV_FMT "'", SV_ARG(fn->return_type_name));
+            Type *ret = resolve_type(ctx, fn->return_type);
+            if (!ret) return false;
 
             TypeList params;
             params.data = NULL; params.len = 0; params.cap = 0;
             for (size_t p = 0; p < fn->params.len; p++) {
-                Type *pt = resolve_type(ctx, fn->params.data[p].type_name);
-                if (!pt) TC_ERR(ctx, fn->params.data[p].loc,
-                                fn->params.data[p].type_name.len,
-                                "unknown parameter type '" SV_FMT "'",
-                                SV_ARG(fn->params.data[p].type_name));
+                Type *pt = resolve_type(ctx, fn->params.data[p].type);
+                if (!pt) return false;
                 da_push(&params, pt);
             }
             Type *fn_type = make_ext_function_type(ctx->arena, params, ret, fn->is_variadic);
             if (!scope_declare(ctx, fn->name, fn_type, false, fn->loc)) return false;
+            stmt->type = fn_type; // annotate the node for codegen
         }
     }
 
@@ -318,7 +297,9 @@ static bool pin_numeric_literal(Node *node, const Type *target, Context *ctx) {
     if (!lit->type || (lit->type->kind != TY_UNTYPED_INT &&
                        lit->type->kind != TY_UNTYPED_FLOAT)) return true;
 
-    // Resolve the target — if it's also untyped, fall back to defaults
+    // Resolve the target — if it's also untyped, fall back to defaults.
+    // An optional target pins to its payload type: `let x: i32? = 42` is an i32.
+    while (target && target->kind == TY_OPTIONAL) target = target->optional.inner;
     if (!target || target->kind == TY_UNTYPED_INT || target->kind == TY_UNTYPED_FLOAT)
         target = untyped_default(lit->type);
 
@@ -387,20 +368,99 @@ static bool pin_none_literal(Node *node, const Type *target, Context *ctx) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// &expr pinning
+// ---------------------------------------------------------------------------
+
+// &p starts out as &T. If the expected type is &mut T (possibly optional),
+// upgrade it, which is only allowed when p's contents are mut.
+static bool pin_addr_of(Node *node, const Type *target, Context *ctx) {
+    if (!node || node->kind != NK_ADDR_OF || !target) return true;
+    while (target->kind == TY_OPTIONAL) target = target->optional.inner;
+    if (!type_contents_writable(target) || target->kind != TY_REF) return true;
+
+    AstAddrOf *addr = (AstAddrOf *)node;
+    if (!addr->writable)
+        TC_ERR(ctx, node->loc, 1,
+               "cannot take a writable reference: the referenced value has type '%s', "
+               "which is not mut",
+               type_to_string(addr->expr->type, ctx->arena));
+    node->type = make_ref_type(ctx->arena,
+                               struct_with_mutability(ctx->arena, addr->expr->type, true));
+    return true;
+}
+
+// Resolve every context-dependent expression (numeric literals, none, &expr)
+// against the type expected at this use site.
+static bool pin_to_expected(Node *node, const Type *target, Context *ctx) {
+    if (!pin_numeric_literal(node, target, ctx)) return false;
+    if (!pin_none_literal(node, target, ctx)) return false;
+    if (!pin_addr_of(node, target, ctx)) return false;
+    return true;
+}
+
+// A place is an expression that names storage: a variable, a field of a
+// place, anything reached through a reference, or an unwrapped place.
+// Only places can be written to or have their address taken.
+static bool is_place(const Node *node) {
+    switch (node->kind) {
+        case NK_IDENTIFIER:
+            return true;
+        case NK_FIELD_ACCESS: {
+            const Node *obj = ((const AstFieldAccess *)node)->object;
+            if (obj->type && obj->type->kind == TY_REF) return true;
+            return is_place(obj);
+        }
+        case NK_UNWRAP_EXPR: {
+            const Node *inner = ((const AstUnwrapExpr *)node)->expr;
+            if (inner->type && inner->type->kind == TY_OPTIONAL &&
+                inner->type->optional.inner->kind == TY_REF)
+                return true;
+            return is_place(inner);
+        }
+        default:
+            return false;
+    }
+}
+
+// If this place lives in the current function's stack frame (it isn't reached
+// through a reference), return the local variable it belongs to.
+static const AstIdentifier *local_root(const Node *node) {
+    while (true) {
+        switch (node->kind) {
+            case NK_IDENTIFIER:
+                return (const AstIdentifier *)node;
+            case NK_FIELD_ACCESS: {
+                const Node *obj = ((const AstFieldAccess *)node)->object;
+                if (obj->type && obj->type->kind == TY_REF) return NULL;
+                node = obj;
+                break;
+            }
+            case NK_UNWRAP_EXPR: {
+                const Node *inner = ((const AstUnwrapExpr *)node)->expr;
+                if (inner->type && inner->type->kind == TY_OPTIONAL &&
+                    inner->type->optional.inner->kind == TY_REF)
+                    return NULL;
+                node = inner;
+                break;
+            }
+            default:
+                return NULL;
+        }
+    }
+}
+
 static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
     // Check the initialiser first
     if (!tc_node(node->init, ctx)) return false;
     Type *init_type = node->init->type;
 
     Type *declared_type;
-    if (node->type_name.len > 0) {
-        declared_type = resolve_type(ctx, node->type_name);
-        if (!declared_type)
-            TC_ERR(ctx, node->loc, node->type_name.len,
-                   "unknown type '" SV_FMT "'", SV_ARG(node->type_name));
-        // Pin any untyped literal in the init expression to the declared type
-        if (!pin_numeric_literal(node->init, declared_type, ctx)) return false;
-        if (!pin_none_literal(node->init, declared_type, ctx)) return false;
+    if (node->type_expr) {
+        declared_type = resolve_type(ctx, node->type_expr);
+        if (!declared_type) return false;
+        // Pin any context-dependent initialiser to the declared type
+        if (!pin_to_expected(node->init, declared_type, ctx)) return false;
         init_type = node->init->type;
         if (!is_assignable(declared_type, init_type))
             TC_ERR(ctx, node->init->loc, node_span(node->init),
@@ -412,8 +472,13 @@ static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
         if (!pin_numeric_literal(node->init, NULL, ctx)) return false;
         // none with no type hint is an error — caught by pin_none_literal
         if (!pin_none_literal(node->init, NULL, ctx)) return false;
-        init_type    = node->init->type;
-        declared_type = init_type;
+        init_type = node->init->type;
+        // A copied struct value is not writable unless that's visible here:
+        // `var q = p;` gives q: Point even if p is a mut Point. A literal
+        // spells it out (`mut Point{...}`), so it keeps its type.
+        declared_type = node->init->kind == NK_STRUCT_LITERAL
+                        ? init_type
+                        : type_strip_value_mut(ctx->arena, init_type);
     }
 
     node->type = declared_type;
@@ -422,24 +487,19 @@ static bool tc_var_decl(AstVarDecl *node, Context *ctx) {
 }
 
 static bool tc_function_decl(AstFunctionDecl *node, Context *ctx) {
-    Type *ret = resolve_type(ctx, node->return_type_name);
-    if (!ret) TC_ERR(ctx, node->loc, node->return_type_name.len,
-                     "unknown return type '" SV_FMT "'", SV_ARG(node->return_type_name));
+    Type *ret = resolve_type(ctx, node->return_type);
+    if (!ret) return false;
 
     push_scope(ctx);
     push_return_type(ctx, ret);
 
-    // Declare parameters in the function's scope
+    // Parameters can't be rebound. Whether their contents can be written
+    // comes from their types alone (mut Point, &mut Node).
     for (size_t i = 0; i < node->params.len; i++) {
         Param *p = &node->params.data[i];
-        Type *pt = resolve_type(ctx, p->type_name);
-        if (!pt) TC_ERR(ctx, p->loc, p->type_name.len,
-                        "unknown parameter type '" SV_FMT "'", SV_ARG(p->type_name));
-        // A parameter with a mut type (mut Point, mut &Node) is locally writable —
-        // declare it as mutable so field writes are allowed
-        bool param_writable = (pt->kind == TY_STRUCT && pt->struct_.mutable_) ||
-                              (pt->kind == TY_REF    && pt->ref.mutable_);
-        if (!scope_declare(ctx, p->name, pt, param_writable, p->loc)) return false;
+        Type *pt = resolve_type(ctx, p->type);
+        if (!pt) return false;
+        if (!scope_declare(ctx, p->name, pt, false, p->loc)) return false;
     }
 
     bool ok = tc_node(node->body, ctx);
@@ -449,18 +509,8 @@ static bool tc_function_decl(AstFunctionDecl *node, Context *ctx) {
 }
 
 static bool tc_extern_function_decl(AstExternFunctionDecl *node, Context *ctx) {
-    // Already hoisted in the first pass of tc_program.
-    // Validate types are known.
-    if (!resolve_type(ctx, node->return_type_name))
-        TC_ERR(ctx, node->loc, node->return_type_name.len,
-               "unknown return type '" SV_FMT "'", SV_ARG(node->return_type_name));
-    for (size_t i = 0; i < node->params.len; i++) {
-        if (!resolve_type(ctx, node->params.data[i].type_name))
-            TC_ERR(ctx, node->params.data[i].loc,
-                   node->params.data[i].type_name.len,
-                   "unknown parameter type '" SV_FMT "'",
-                   SV_ARG(node->params.data[i].type_name));
-    }
+    // Already hoisted (and its types resolved) in the first pass of tc_program.
+    (void)node; (void)ctx;
     return true;
 }
 
@@ -482,9 +532,18 @@ static bool tc_return(AstReturn *node, Context *ctx) {
     Type *expected = current_return_type(ctx);
     if (!expected) TC_ERR(ctx, node->loc, 6, "return outside of a function"); // "return" = 6
 
-    // Pin any untyped literal to the expected return type
-    if (!pin_numeric_literal(node->expr, expected, ctx)) return false;
-    if (!pin_none_literal(node->expr, expected, ctx)) return false;
+    // Pin any context-dependent expression to the expected return type
+    if (!pin_to_expected(node->expr, expected, ctx)) return false;
+
+    // &local would point into this function's stack frame after it returns
+    if (node->expr->kind == NK_ADDR_OF) {
+        const AstIdentifier *root = local_root(((AstAddrOf *)node->expr)->expr);
+        if (root)
+            TC_ERR(ctx, node->expr->loc, 1,
+                   "cannot return a reference to local '" SV_FMT "': it stops existing "
+                   "when the function returns",
+                   SV_ARG(root->name));
+    }
 
     if (!is_assignable(expected, node->expr->type))
         TC_ERR(ctx, node->expr->loc, node_span(node->expr),
@@ -572,34 +631,24 @@ static bool tc_boolean_literal(AstBooleanLiteral *node, Context * /*ctx*/) {
 
 static bool tc_alloc_expr(AstAllocExpr *node, Context *ctx) {
     // Resolve the target type
-    Type *inner = resolve_type(ctx, node->type_name);
-    if (!inner)
-        TC_ERR(ctx, node->loc, node->type_name.len,
-               "unknown type '" SV_FMT "' in alloc", SV_ARG(node->type_name));
+    Type *inner = resolve_type(ctx, node->type_expr);
+    if (!inner) return false;
 
     // If there's a struct literal initialiser, typecheck it
     if (node->init) {
         if (!tc_node(node->init, ctx)) return false;
-        // The init must match the allocated type (strip outer ref/optional wrappers)
-        Type *struct_type = inner;
-        while (struct_type && (struct_type->kind == TY_REF ||
-                               struct_type->kind == TY_OPTIONAL))
-            struct_type = (struct_type->kind == TY_REF)
-                          ? struct_type->ref.inner
-                          : struct_type->optional.inner;
-        // init->type is the struct type set by tc_struct_literal
-        // Compare by name only — mutability differs (literal is always mut)
-        if (struct_type && struct_type->kind == TY_STRUCT &&
-            node->init->type && node->init->type->kind == TY_STRUCT &&
-            !sv_eq(struct_type->struct_.name, node->init->type->struct_.name))
-            TC_ERR(ctx, node->loc, node->type_name.len,
+        if (inner->kind == TY_STRUCT && node->init->type &&
+            node->init->type->kind == TY_STRUCT &&
+            !sv_eq(inner->struct_.name, node->init->type->struct_.name))
+            TC_ERR(ctx, node->loc, 5,
                    "alloc type '%s' does not match initialiser type '%s'",
                    type_to_string(inner, ctx->arena),
                    type_to_string(node->init->type, ctx->arena));
     }
 
-    // alloc T returns mut &T — mutable reference
-    node->type = make_ref_type(ctx->arena, inner, true);
+    // alloc T returns &mut T: the new memory is writable by whoever allocated it
+    if (inner->kind == TY_STRUCT) inner = struct_with_mutability(ctx->arena, inner, true);
+    node->type = make_ref_type(ctx->arena, inner);
     return true;
 }
 
@@ -698,84 +747,54 @@ static bool tc_binary_expr(AstBinaryExpr *node, Context *ctx) {
            "unknown binary operator '" SV_FMT "'", SV_ARG(node->op));
 }
 
-// Walk a field-access chain to its root identifier, if any.
-// Returns the root AstIdentifier*, or NULL if the root is not an identifier.
-static AstIdentifier *lvalue_root(Node *node) {
-    while (node->kind == NK_FIELD_ACCESS)
-        node = ((AstFieldAccess *)node)->object;
-    if (node->kind == NK_IDENTIFIER)
-        return (AstIdentifier *)node;
-    return NULL;
-}
-
-// Returns true if `node` is a valid, mutable lvalue.
-// - NK_IDENTIFIER: binding must be declared var (mutable_ in scope)
-// - NK_FIELD_ACCESS: the root variable must be var AND the struct/ref type must be mut
-static bool is_mutable_lvalue(Node *node, Context *ctx, Loc *err_loc, size_t *err_len,
-                               const char **err_msg) {
-    if (node->kind == NK_IDENTIFIER) {
-        AstIdentifier *id = (AstIdentifier *)node;
-        if (!scope_is_mutable(ctx, id->name)) {
-            *err_loc = id->loc;
-            *err_len = id->name.len;
-            *err_msg = "cannot assign to immutable variable (declared with let)";
-            return false;
+// Check that `target` can be assigned to.
+//   x = v        rebinding: x must be declared with var
+//   e.f = v      writing e's contents: e's type must be mut (a mut struct, or
+//                &mut T). Field access already removed mut from anything
+//                reached through a non-writable path, so checking e is enough.
+// let/var never affects field writes.
+static bool check_assignable_target(Node *target, Context *ctx) {
+    switch (target->kind) {
+        case NK_IDENTIFIER: {
+            AstIdentifier *id = (AstIdentifier *)target;
+            if (!scope_is_mutable(ctx, id->name))
+                TC_ERR(ctx, id->loc, id->name.len,
+                       "cannot assign to '" SV_FMT "': it is declared with let "
+                       "(use var to allow rebinding)",
+                       SV_ARG(id->name));
+            return true;
         }
-        return true;
+        case NK_FIELD_ACCESS: {
+            AstFieldAccess *fa = (AstFieldAccess *)target;
+            Type *obj_type = fa->object->type;
+            if (!type_contents_writable(obj_type))
+                TC_ERR(ctx, fa->loc, node_span(fa->object),
+                       "cannot write field '" SV_FMT "': '%s' is not mut",
+                       SV_ARG(fa->field), type_to_string(obj_type, ctx->arena));
+            if (obj_type->kind == TY_STRUCT && !is_place(fa->object))
+                TC_ERR(ctx, fa->loc, 1,
+                       "cannot write field '" SV_FMT "' of a temporary value",
+                       SV_ARG(fa->field));
+            return true;
+        }
+        case NK_UNWRAP_EXPR:
+            TC_ERR(ctx, target->loc, 1,
+                   "cannot assign to an unwrapped value: assign to the optional itself");
+        default:
+            TC_ERR(ctx, target->loc, node_span(target), "expression is not assignable");
     }
-
-    if (node->kind == NK_FIELD_ACCESS) {
-        AstFieldAccess *fa = (AstFieldAccess *)node;
-
-        // The object's type must allow field writes.
-        // For &T: the ref itself must be mut (&T with mutable_=true)
-        // For T (struct): the struct type must be mut
-        Type *obj_type = fa->object->type;
-        bool type_mutable = false;
-        if (obj_type && obj_type->kind == TY_REF) {
-            type_mutable = obj_type->ref.mutable_;
-        } else if (obj_type && obj_type->kind == TY_STRUCT) {
-            type_mutable = obj_type->struct_.mutable_;
-        }
-
-        if (!type_mutable) {
-            *err_loc = fa->loc;
-            *err_len = fa->field.len;
-            *err_msg = "cannot write field of non-mutable type (use mut T)";
-            return false;
-        }
-
-        // Also check that the root binding is var
-        AstIdentifier *root = lvalue_root(node);
-        if (root && !scope_is_mutable(ctx, root->name)) {
-            *err_loc = root->loc;
-            *err_len = root->name.len;
-            *err_msg = "cannot assign to immutable variable (declared with let)";
-            return false;
-        }
-        return true;
-    }
-
-    *err_loc = node->loc;
-    *err_len = 1;
-    *err_msg = "expression is not assignable";
-    return false;
 }
 
 static bool tc_assignment_expr(AstAssignmentExpr *node, Context *ctx) {
     if (!tc_node(node->left, ctx))  return false;
     if (!tc_node(node->right, ctx)) return false;
 
-    // Validate that the left-hand side is a mutable lvalue
-    Loc err_loc; size_t err_len; const char *err_msg;
-    if (!is_mutable_lvalue(node->left, ctx, &err_loc, &err_len, &err_msg))
-        TC_ERR(ctx, err_loc, err_len, "%s", err_msg);
+    if (!check_assignable_target(node->left, ctx)) return false;
 
     Type *lt = node->left->type;
 
-    // Pin any untyped literal on the rhs to the lhs type
-    if (!pin_numeric_literal(node->right, lt, ctx)) return false;
-    if (!pin_none_literal(node->right, lt, ctx)) return false;
+    // Pin any context-dependent rhs to the lhs type
+    if (!pin_to_expected(node->right, lt, ctx)) return false;
 
     Type *rt = node->right->type;
 
@@ -804,9 +823,8 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
         for (size_t i = 0; i < node->args.len; i++) {
             if (!tc_node(node->args.data[i], ctx)) return false;
             Type *param = callee_type->function.params.data[i];
-            // Pin any untyped literal to the parameter type
-            if (!pin_numeric_literal(node->args.data[i], param, ctx)) return false;
-            if (!pin_none_literal(node->args.data[i], param, ctx)) return false;
+            // Pin any context-dependent argument to the parameter type
+            if (!pin_to_expected(node->args.data[i], param, ctx)) return false;
             Type *arg   = node->args.data[i]->type;
             if (!is_assignable(param, arg))
                 TC_ERR(ctx, node->args.data[i]->loc, 1,
@@ -837,9 +855,8 @@ static bool tc_call_expr(AstCallExpr *node, Context *ctx) {
             if (i >= min_args) continue;
 
             Type *param = callee_type->ext_function.params.data[i];
-            // Pin any untyped literal to the parameter type
-            if (!pin_numeric_literal(node->args.data[i], param, ctx)) return false;
-            if (!pin_none_literal(node->args.data[i], param, ctx)) return false;
+            // Pin any context-dependent argument to the parameter type
+            if (!pin_to_expected(node->args.data[i], param, ctx)) return false;
             Type *arg   = node->args.data[i]->type;
 
             // ptr params accept anything (e.g. printf format string)
@@ -879,7 +896,7 @@ static bool tc_struct_literal(AstStructLiteral *node, Context *ctx) {
         TC_ERR(ctx, node->loc, node->struct_name.len,
                "'" SV_FMT "' is not a struct", SV_ARG(node->struct_name));
 
-    size_t num_fields = struct_type->struct_.fields.len;
+    size_t num_fields = struct_type->struct_.fields->len;
 
     // Check we got exactly the right number of fields
     if (node->fields.len != num_fields)
@@ -905,9 +922,8 @@ static bool tc_struct_literal(AstStructLiteral *node, Context *ctx) {
         if (!tc_node(init->value, ctx)) return false;
 
         Type *expected = struct_field_type(struct_type, idx);
-        // Pin untyped literals and none to the expected field type
-        if (!pin_numeric_literal(init->value, expected, ctx)) return false;
-        if (!pin_none_literal(init->value, expected, ctx)) return false;
+        // Pin context-dependent values to the expected field type
+        if (!pin_to_expected(init->value, expected, ctx)) return false;
         if (!is_assignable(expected, init->value->type))
             TC_ERR(ctx, init->loc, init->name.len,
                    "field '" SV_FMT "': cannot assign '%s' to '%s'",
@@ -916,8 +932,8 @@ static bool tc_struct_literal(AstStructLiteral *node, Context *ctx) {
                    type_to_string(expected, ctx->arena));
     }
 
-    node->type = make_struct_type(ctx->arena, struct_type->struct_.name,
-                                  struct_type->struct_.fields, true); // literals are mut
+    // Point{...} is not writable; mut Point{...} is
+    node->type = struct_with_mutability(ctx->arena, struct_type, node->mutable_);
     return true;
 }
 
@@ -926,14 +942,12 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
 
     Type *obj_type = node->object->type;
 
-    // Auto-deref &T — preserve mutability from the ref
-    bool parent_mutable = false;
-    if (obj_type && obj_type->kind == TY_REF) {
-        parent_mutable = obj_type->ref.mutable_;
+    // Writes through this field are allowed only if the path to it is writable
+    bool parent_writable = type_contents_writable(obj_type);
+
+    // Auto-deref &T
+    if (obj_type && obj_type->kind == TY_REF)
         obj_type = obj_type->ref.inner;
-    } else if (obj_type && obj_type->kind == TY_STRUCT) {
-        parent_mutable = obj_type->struct_.mutable_;
-    }
 
     // &T? (or T?) requires unwrapping before field access
     if (obj_type && obj_type->kind == TY_OPTIONAL)
@@ -956,13 +970,30 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
 
     Type *field_type = struct_field_type(obj_type, idx);
 
-    // Propagate mutability: accessing a struct field through a mutable parent
-    // makes that field's struct type mutable too
-    if (parent_mutable && field_type && field_type->kind == TY_STRUCT && !field_type->struct_.mutable_)
-        field_type = make_struct_type(ctx->arena, field_type->struct_.name,
-                                     field_type->struct_.fields, true);
+    // A field keeps its declared mut only if its parent is writable:
+    // writability can be lost going down a path, never gained.
+    if (!parent_writable)
+        field_type = type_readonly(ctx->arena, field_type);
 
     node->type = field_type;
+    return true;
+}
+
+// &expr — a reference to a struct value. Typed &T here; pin_addr_of upgrades
+// it to &mut T where the use site expects that and the value is mut.
+static bool tc_addr_of(AstAddrOf *node, Context *ctx) {
+    if (!tc_node(node->expr, ctx)) return false;
+
+    Type *t = node->expr->type;
+    if (!t || t->kind != TY_STRUCT)
+        TC_ERR(ctx, node->loc, 1,
+               "'&' needs a struct value, got '%s'", type_to_string(t, ctx->arena));
+    if (!is_place(node->expr))
+        TC_ERR(ctx, node->loc, 1,
+               "cannot take a reference to a temporary value");
+
+    node->writable = t->struct_.mutable_;
+    node->type = make_ref_type(ctx->arena, struct_with_mutability(ctx->arena, t, false));
     return true;
 }
 
@@ -971,7 +1002,7 @@ static bool tc_field_access(AstFieldAccess *node, Context *ctx) {
 // ---------------------------------------------------------------------------
 
 static bool tc_node(Node *node, Context *ctx) {
-    static_assert(NK_COUNT == 24, "tc_node: NodeKind changed, update this switch");
+    static_assert(NK_COUNT == 25, "tc_node: NodeKind changed, update this switch");
 
     if (!node) {
         snprintf(ctx->errbuf, sizeof(ctx->errbuf), "internal: NULL node passed to tc_node");
@@ -1001,6 +1032,7 @@ static bool tc_node(Node *node, Context *ctx) {
         case NK_ASSIGNMENT_EXPR:      return tc_assignment_expr((AstAssignmentExpr *)node, ctx);
         case NK_CALL_EXPR:            return tc_call_expr((AstCallExpr *)node, ctx);
         case NK_UNWRAP_EXPR:          return tc_unwrap_expr((AstUnwrapExpr *)node, ctx);
+        case NK_ADDR_OF:              return tc_addr_of((AstAddrOf *)node, ctx);
         case NK_ALLOC_EXPR:           return tc_alloc_expr((AstAllocExpr *)node, ctx);
         case NK_FREE_STMT:            return tc_free_stmt((AstFreeStmt *)node, ctx);
         case NK_COUNT:                break;

@@ -3,7 +3,7 @@ extern fn printf(format: ptr, ...) -> i32;
 
 
 fn main() -> i32 {
-  let n: i64 = 10;
+  var n: i64 = 10;
   while n > 0 {
     n = n - 1;
     if n == 8 continue;

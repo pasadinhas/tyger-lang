@@ -1,0 +1,7 @@
+copy: a.x=50 b.x=1
+returned: 7 8
+bump returns 150, a.x still 50
+through &mut: 51
+rect: 9 30 40
+optional in place: 77
+list sum: 12

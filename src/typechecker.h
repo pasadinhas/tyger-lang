@@ -11,7 +11,7 @@
 typedef struct {
     SV    name;
     Type *type;
-    bool  mutable_; // true if declared as let mut or is a mut parameter
+    bool  mutable_; // true if declared with var: the name can be rebound
 } Symbol;
 
 typedef DA(Symbol) SymbolList;

@@ -1,21 +1,21 @@
 extern fn printf(fmt: ptr, ...) -> i32;
 
 struct Linked_List {
-  head: mut ?&Node;
-  tail: mut ?&Node;
+  head: &mut Node?;
+  tail: &mut Node?;
   size: i32;
 }
 
 struct Node {
   value: i64;
-  next:  ?&Node;
+  next:  &mut Node?;
 }
 
-fn make_linked_list() -> mut &Linked_List {
+fn make_linked_list() -> &mut Linked_List {
   return alloc Linked_List{head=none, tail=none, size=0};
 }
 
-fn ll_append(ll: mut &Linked_List, val: i64) -> i64 {
+fn ll_append(ll: &mut Linked_List, val: i64) -> i64 {
   let node = make_node(val);
   if ll.head == none {
     ll.head = node;
@@ -37,15 +37,16 @@ fn ll_print(ll: &Linked_List) -> i64 {
   return 0;
 }
 
-fn make_node(val: i64) -> mut &Node {
+fn make_node(val: i64) -> &mut Node {
   return alloc Node{value = val, next = none};
 }
 
-fn prepend(head: ?&Node, val: i64) -> mut &Node {
+// head is stored in a writable field, so it must be writable too
+fn prepend(head: &mut Node?, val: i64) -> &mut Node {
   return alloc Node{value = val, next = head};
 }
 
-fn sum(head: ?&Node) -> i64 {
+fn sum(head: &Node?) -> i64 {
   var total: i64 = 0;
   var cur = head;
   while cur != none {
@@ -55,7 +56,7 @@ fn sum(head: ?&Node) -> i64 {
   return total;
 }
 
-fn print_list(head: ?&Node) -> i32 {
+fn print_list(head: &Node?) -> i32 {
   var cur = head;
   while cur != none {
     printf("%lld ", cur!.value);
@@ -65,7 +66,7 @@ fn print_list(head: ?&Node) -> i32 {
   return 0;
 }
 
-fn free_list(head: ?&Node) -> i32 {
+fn free_list(head: &Node?) -> i32 {
   var cur = head;
   while cur != none {
     let next = cur!.next;
@@ -76,7 +77,7 @@ fn free_list(head: ?&Node) -> i32 {
 }
 
 fn main() -> i32 {
-  var list: ?&Node = none;
+  var list: &mut Node? = none;
   list = prepend(list, 1);
   list = prepend(list, 2);
   list = prepend(list, 3);

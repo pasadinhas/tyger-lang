@@ -1,31 +1,88 @@
-fn square(n: int) {
-  return n * n;
-}
+extern fn printf(fmt: ptr, ...) -> i32;
+
+// Two separate questions:
+//   1. Can this name be bound to a different value?   let / var
+//   2. Can the contents of this value be written?     mut on the type
+//
+// let/var never affects writes to fields, and mut never affects rebinding.
+// Lines marked "error:" are rejected by the compiler.
 
 struct Point {
-  x: f32 = 0;
-  y: f32 = 0;
+  x: f64;
+  y: f64;
 }
 
-fn normalize(mut p: Point) {
-  let length = Math.sqrt(p.x * p.x + p.y * p.y);
+struct Rect {
+  origin: mut Point; // can be edited in place when the Rect is writable
+  size:   Point;     // can only be replaced as a whole
+}
+
+struct Node {
+  value: i64;
+  next:  &mut Node?; // a writable reference, when reached through a writable path
+}
+
+// A value parameter is the function's own copy. mut lets the function edit
+// its copy; the caller's value never changes.
+fn normalized(p: mut Point, length: f64) -> Point {
   p.x /= length;
   p.y /= length;
+  return p;
 }
 
-fn projectX(p: Point) { // void return type implicit
-  p.y = 0; // Compile error: cannot write to non-mutable reference p.
+// A writable reference: the caller sees the change.
+fn move_right(p: &mut Point) -> i32 {
+  p.x += 1.0;
+  return 0;
 }
 
-fn projectY(p: Point) { // Point return type implicit
-  return Point(x: 0, y: p.y);
+// A read-only reference: nothing reachable from it can be written.
+fn first_value(n: &Node) -> i64 {
+  // n.next!.value = 0;  // error: n is &Node, so n.next is read as &Node?
+  return n.value;
 }
 
-fn main(): int {
-  let p = Point(x: 3, y: 5);
-  normalize(p); // Compile error: cannot pass constant reference to mutable reference.
-}
+fn main() -> i32 {
+  // --- Values -------------------------------------------------------------
+  let a = Point{x = 3.0, y = 4.0};         // not mut: contents are fixed
+  // a.x = 1.0;                            // error: 'Point' is not mut
+  // a = Point{x = 0.0, y = 0.0};          // error: a is declared with let
 
-mut fn Point::normalize() {
-  normalize(this);
+  var b = Point{x = 3.0, y = 4.0};         // var: b can be rebound
+  b = Point{x = 6.0, y = 8.0};
+  // b.x = 1.0;                            // error: 'Point' is not mut
+
+  let c = mut Point{x = 3.0, y = 4.0};     // short form
+  let d: mut Point = Point{x = 3.0, y = 4.0}; // long form
+  c.x = 30.0;
+  d.y = 40.0;
+  // c = d;                                // error: c is declared with let
+
+  let e: mut Point = a;                    // copying is always allowed
+  e.x = 99.0;                              // a is unchanged
+
+  let n = normalized(e, 2.0);
+  printf("a=(%g, %g) b=(%g, %g) c.x=%g d.y=%g e.x=%g n.x=%g\n",
+         a.x, a.y, b.x, b.y, c.x, d.y, e.x, n.x);
+
+  // --- Nested values: every step must be mut ------------------------------
+  let r = mut Rect{origin = Point{x = 0.0, y = 0.0}, size = Point{x = 1.0, y = 1.0}};
+  r.origin.x = 5.0;                        // ok: r is mut, origin is mut
+  // r.size.x = 5.0;                       // error: size is not mut
+  r.size = Point{x = 2.0, y = 2.0};        // ok: replacing the field writes r
+  printf("origin.x=%g size.x=%g\n", r.origin.x, r.size.x);
+
+  // --- References ---------------------------------------------------------
+  move_right(&c);                          // &c becomes &mut Point here
+  // move_right(&a);                       // error: a is not a mut Point
+  printf("c.x=%g\n", c.x);
+
+  let head = alloc Node{value = 1, next = none}; // alloc gives &mut Node
+  head.value = 10;                         // ok: let doesn't block writes through head
+  head.next = alloc Node{value = 2, next = none};
+  head.next!.value = 20;                   // ok: every step is writable
+  printf("first=%lld second=%lld\n", first_value(head), head.next!.value);
+  free head.next!;
+  free head;
+  return 0;
 }

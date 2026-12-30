@@ -10,17 +10,18 @@ fn print_point(p: Point) -> i64 {
   return 0;
 }
 
-fn scale(p: mut Point, scale: f64) -> i32 {
-  p.x *= scale;
-  p.y *= scale;
+// Takes a writable reference, so the caller sees the change
+fn scale(p: &mut Point, factor: f64) -> i32 {
+  p.x *= factor;
+  p.y *= factor;
   return 0;
 }
 
 fn main() -> i32 {
   let pi = 3.1415;
-  let p = Point{x=1.2, y=3.14};
+  let p = mut Point{x=1.2, y=3.14};
   print_point(p);
-  scale(p, pi);
+  scale(&p, pi);
   print_point(p);
   printf("\n");
 }

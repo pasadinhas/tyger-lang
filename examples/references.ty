@@ -1,10 +1,10 @@
 extern fn printf(fmt: ptr, ...) -> i32;
 
-// Reference types: &T is a heap-allocated reference to T.
-// Field access on &T auto-derefs — you write p.x, not (*p).x.
-// ?&T is an optional reference; use ! to force-unwrap before field access.
-// alloc / free come in Phase 4; for now we demonstrate the type system
-// with stack-allocated structs passed as non-references.
+// Reference types: &T is a read-only reference, &mut T a writable one.
+// Field access on a reference auto-derefs: you write p.x, not (*p).x.
+// &T? is an optional reference; use ! to force-unwrap before field access.
+// &value takes a reference to a struct value: &T by default, &mut T where
+// the context asks for one (and the value is mut).
 
 struct Point {
   x: i64;
@@ -13,7 +13,7 @@ struct Point {
 
 struct Node {
   value: i64;
-  next:  ?&Node;
+  next:  &Node?;
 }
 
 // Accept a reference to a Point and read its fields — auto-deref at work
@@ -22,29 +22,35 @@ fn print_point(p: &Point) -> i32 {
   return 0;
 }
 
-// Return a reference unchanged
-fn identity_point(p: &Point) -> &Point {
+// Writes through the reference are visible to the caller
+fn move_right(p: &mut Point) -> i32 {
+  p.x = p.x + 1;
+  return 0;
+}
+
+// A writable reference can always be used as a read-only one
+fn identity_point(p: &mut Point) -> &Point {
   return p;
 }
 
 // Optional reference: use ! to unwrap, then access the field
-fn node_value(n: ?&Node) -> i64 {
+fn node_value(n: &Node?) -> i64 {
   return n!.value;
 }
 
-// Chain: unwrap an optional reference, access a field that is itself optional,
-// then unwrap that too
-fn next_value(n: ?&Node) -> i64 {
-  return n!.next!.value;
-}
-
 fn main() -> i32 {
-  // Node on the stack — next is none (no heap yet)
-  let node = Node{value = 42, next = none};
+  let p = mut Point{x = 1, y = 2};
+  print_point(&p);   // &Point
+  move_right(&p);    // &mut Point, allowed because p is a mut Point
+  print_point(&p);
 
-  // Pass by value (non-reference) — works without alloc
-  printf("Node value is %lld\n", node.value);
+  let heap = alloc Point{x = 10, y = 20};  // &mut Point
+  move_right(heap);
+  print_point(identity_point(heap));
+  free heap;
 
-  printf("reference types compiled ok\n");
+  let last = Node{value = 42, next = none};
+  let first = Node{value = 1, next = &last};
+  printf("second node: %lld\n", node_value(first.next));
   return 0;
 }

@@ -218,15 +218,11 @@ const char *type_to_string(const Type *type, Arena *arena) {
         }
 
         case TY_REF: {
+            // &T, and &mut T because the inner struct prints as "mut T"
             const char *inner = type_to_string(type->ref.inner, arena);
             size_t len = strlen(inner) + 1; // +1 for '&'
-            if (type->ref.mutable_) len += 4; // "mut "
             char *out = (char *)arena_alloc(arena, len + 1, 1);
-            if (type->ref.mutable_) {
-                snprintf(out, len + 1, "mut &%s", inner);
-            } else {
-                snprintf(out, len + 1, "&%s", inner);
-            }
+            snprintf(out, len + 1, "&%s", inner);
             return out;
         }
 
@@ -287,8 +283,7 @@ bool types_equal(const Type *a, const Type *b) {
         case TY_OPTIONAL:
             return types_equal(a->optional.inner, b->optional.inner);
         case TY_REF:
-            return types_equal(a->ref.inner, b->ref.inner) &&
-                   a->ref.mutable_ == b->ref.mutable_;
+            return types_equal(a->ref.inner, b->ref.inner);
         case TY_COUNT: break;
     }
     return false;
@@ -351,43 +346,36 @@ Type *coerce_types(Type *left, Type *right) {
 
 // ---------------------------------------------------------------------------
 // is_assignable
-// Port of TypeScript isAssignable.
 // ---------------------------------------------------------------------------
+
+// Can a reference to `value` be used where a reference to `target` is expected?
+// &mut T → &T is fine; &T → &mut T is not. Anything else must match exactly.
+static bool ref_inner_assignable(const Type *target, const Type *value) {
+    if (target->kind == TY_STRUCT && value->kind == TY_STRUCT) {
+        if (!sv_eq(target->struct_.name, value->struct_.name)) return false;
+        return !target->struct_.mutable_ || value->struct_.mutable_;
+    }
+    return types_equal(target, value);
+}
 
 bool is_assignable(const Type *target, const Type *value) {
     if (target == value) return true;
     if (!target || !value) return false;
 
-    // T is assignable to T? (implicit wrapping)
+    // T is assignable to T? (implicit wrapping); U? to T? if U is assignable to T
     if (target->kind == TY_OPTIONAL) {
-        // Same optional type (or mut variant assignable to non-mut)
-        if (value->kind == TY_OPTIONAL) {
+        if (value->kind == TY_OPTIONAL)
             return is_assignable(target->optional.inner, value->optional.inner);
-        }
-        return is_assignable(target->optional.inner, value) ||
-               types_equal(target, value);
+        return is_assignable(target->optional.inner, value);
     }
 
-    // &T is assignable to ?&T (reference into optional reference)
-    // This also handles mut &T → ?&T and mut &T → ?mut &T
-    if (target->kind == TY_OPTIONAL && target->optional.inner->kind == TY_REF) {
-        if (value->kind == TY_REF) {
-            // The ref inner types must match; ignore mutability difference (mut &T → &T is fine)
-            return types_equal(target->optional.inner->ref.inner, value->ref.inner);
-        }
-    }
+    // References: writability can be dropped, never gained
+    if (target->kind == TY_REF && value->kind == TY_REF)
+        return ref_inner_assignable(target->ref.inner, value->ref.inner);
 
-    // mut &T is assignable to &T (downgrade mutability on ref)
-    if (target->kind == TY_REF && value->kind == TY_REF) {
-        if (value->ref.mutable_ && !target->ref.mutable_)
-            return types_equal(target->ref.inner, value->ref.inner);
-    }
-
-    // mut T (struct) is assignable to T (downgrade mutability on struct)
-    if (target->kind == TY_STRUCT && value->kind == TY_STRUCT) {
-        if (value->struct_.mutable_ && !target->struct_.mutable_)
-            return sv_eq(target->struct_.name, value->struct_.name);
-    }
+    // Struct values are copied, so mut Point and Point convert freely
+    if (target->kind == TY_STRUCT && value->kind == TY_STRUCT)
+        return sv_eq(target->struct_.name, value->struct_.name);
 
     // T? is NOT assignable to T without unwrapping
     // (handled by the fallthrough to types_equal at the end)
@@ -455,11 +443,21 @@ Type *make_ext_function_type(Arena *arena, TypeList params, Type *ret, bool vari
 }
 
 Type *make_struct_type(Arena *arena, SV name, StructTypeFieldList fields, bool mutable_) {
+    StructTypeFieldList *owned = arena_alloc_t(arena, StructTypeFieldList);
+    *owned = fields;
     Type *t = arena_alloc_t(arena, Type);
     t->kind              = TY_STRUCT;
     t->struct_.name      = name;
-    t->struct_.fields    = fields;
+    t->struct_.fields    = owned;
     t->struct_.mutable_  = mutable_;
+    return t;
+}
+
+Type *struct_with_mutability(Arena *arena, Type *struct_type, bool mutable_) {
+    if (struct_type->struct_.mutable_ == mutable_) return struct_type;
+    Type *t = arena_alloc_t(arena, Type);
+    *t = *struct_type; // shares the field list pointer
+    t->struct_.mutable_ = mutable_;
     return t;
 }
 
@@ -470,22 +468,55 @@ Type *make_optional_type(Arena *arena, Type *inner) {
     return t;
 }
 
-Type *make_ref_type(Arena *arena, Type *inner, bool mutable_) {
+Type *make_ref_type(Arena *arena, Type *inner) {
     Type *t = arena_alloc_t(arena, Type);
-    t->kind          = TY_REF;
-    t->ref.inner     = inner;
-    t->ref.mutable_  = mutable_;
+    t->kind      = TY_REF;
+    t->ref.inner = inner;
+    return t;
+}
+
+bool type_contents_writable(const Type *t) {
+    if (!t) return false;
+    if (t->kind == TY_REF) t = t->ref.inner;
+    return t->kind == TY_STRUCT && t->struct_.mutable_;
+}
+
+Type *type_readonly(Arena *arena, Type *t) {
+    if (!t) return t;
+    switch (t->kind) {
+        case TY_STRUCT:
+            return struct_with_mutability(arena, t, false);
+        case TY_REF: {
+            Type *inner = type_readonly(arena, t->ref.inner);
+            return inner == t->ref.inner ? t : make_ref_type(arena, inner);
+        }
+        case TY_OPTIONAL: {
+            Type *inner = type_readonly(arena, t->optional.inner);
+            return inner == t->optional.inner ? t : make_optional_type(arena, inner);
+        }
+        default:
+            return t;
+    }
+}
+
+Type *type_strip_value_mut(Arena *arena, Type *t) {
+    if (!t) return t;
+    if (t->kind == TY_STRUCT) return struct_with_mutability(arena, t, false);
+    if (t->kind == TY_OPTIONAL) {
+        Type *inner = type_strip_value_mut(arena, t->optional.inner);
+        return inner == t->optional.inner ? t : make_optional_type(arena, inner);
+    }
     return t;
 }
 
 int struct_field_index(const Type *t, SV field_name) {
-    for (size_t i = 0; i < t->struct_.fields.len; i++) {
-        if (sv_eq(t->struct_.fields.data[i].name, field_name))
+    for (size_t i = 0; i < t->struct_.fields->len; i++) {
+        if (sv_eq(t->struct_.fields->data[i].name, field_name))
             return (int)i;
     }
     return -1;
 }
 
 Type *struct_field_type(const Type *t, int index) {
-    return t->struct_.fields.data[index].type;
+    return t->struct_.fields->data[index].type;
 }

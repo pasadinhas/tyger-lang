@@ -42,6 +42,7 @@ typedef enum {
     NK_ASSIGNMENT_EXPR,
     NK_CALL_EXPR,
     NK_UNWRAP_EXPR,  // expr! — force-unwrap an optional (temporary; unsafe)
+    NK_ADDR_OF,      // &expr — reference to a struct value
 
     // Heap allocation / deallocation
     NK_ALLOC_EXPR,   // alloc T  /  alloc T{...}
@@ -78,14 +79,40 @@ typedef DA(Node *) NodeList;
 typedef DA(struct Param) ParamList;
 
 // ---------------------------------------------------------------------------
+// TypeExpr — a type as written in the source, resolved to Type* by the
+// typechecker.
+//
+//   type   := prefix '?'*          '?' applies to everything on its left
+//   prefix := '&' prefix | 'mut' prefix | IDENT
+//
+// So `&mut Node?` is OPTIONAL(REF(MUT(NAME Node))).
+// ---------------------------------------------------------------------------
+
+typedef enum {
+    TE_NAME,     // Point, i64
+    TE_REF,      // &T
+    TE_MUT,      // mut T — the contents of T are writable
+    TE_OPTIONAL, // T?
+} TypeExprKind;
+
+typedef struct TypeExpr {
+    TypeExprKind     kind;
+    Loc              loc;
+    SV               name;  // TE_NAME only
+    struct TypeExpr *inner; // all other kinds
+} TypeExpr;
+
+// Render a type expression in source syntax (e.g. "&mut Node?"), arena-allocated.
+const char *type_expr_to_string(const TypeExpr *te, Arena *arena);
+
+// ---------------------------------------------------------------------------
 // Param — function parameter (not a node itself, embedded in decls)
 // ---------------------------------------------------------------------------
 
 typedef struct Param {
-    SV   name;
-    SV   type_name; // the raw string e.g. "i64", resolved to Type* by typechecker
-    bool mutable_;  // true if declared as "mut p: Type"
-    Loc  loc;
+    SV        name;
+    TypeExpr *type;
+    Loc       loc;
 } Param;
 
 // ---------------------------------------------------------------------------
@@ -98,20 +125,20 @@ typedef struct {
     NodeList body;
 } AstProgram;
 
-// let [mut] <name> [: <type>] = <init>;
+// let|var <name> [: <type>] = <init>;
 typedef struct {
     NODE_HEADER;
-    SV    name;
-    SV    type_name; // optional, empty if absent
-    bool  mutable_;
-    Node *init;
+    SV        name;
+    TypeExpr *type_expr; // NULL if no annotation
+    bool      mutable_;  // true for var: the name can be rebound
+    Node     *init;
 } AstVarDecl;
 
 // fn <name>(<params>) -> <type> <body>
 typedef struct {
     NODE_HEADER;
     SV        name;
-    SV        return_type_name;
+    TypeExpr *return_type;
     ParamList params;
     Node     *body; // always NK_BLOCK
 } AstFunctionDecl;
@@ -120,7 +147,7 @@ typedef struct {
 typedef struct {
     NODE_HEADER;
     SV        name;
-    SV        return_type_name;
+    TypeExpr *return_type;
     ParamList params;
     bool      is_variadic;
 } AstExternFunctionDecl;
@@ -159,9 +186,9 @@ typedef struct {
 // ---------------------------------------------------------------------------
 
 typedef struct {
-    SV   name;
-    SV   type_name; // for declarations
-    Loc  loc;
+    SV        name;
+    TypeExpr *type;
+    Loc       loc;
 } StructField;
 
 typedef DA(StructField) StructFieldList;
@@ -185,11 +212,12 @@ typedef struct {
     StructFieldList fields;
 } AstStructDecl;
 
-// Point{x=1.0, y=2.0}
+// Point{x=1.0, y=2.0}  /  mut Point{x=1.0, y=2.0}
 typedef struct {
     NODE_HEADER;
     SV             struct_name;
     StructInitList fields;
+    bool           mutable_; // true for `mut Point{...}`
 } AstStructLiteral;
 
 // expr.field
@@ -253,12 +281,19 @@ typedef struct {
     Node *expr;
 } AstUnwrapExpr;
 
+// &<expr>  — the typechecker decides between &T and &mut T from context
+typedef struct {
+    NODE_HEADER;
+    Node *expr;
+    bool  writable; // set by the typechecker: the operand's contents are mut
+} AstAddrOf;
+
 // alloc TypeName  /  alloc TypeName{field=expr, ...}
 // init is NULL for plain alloc T, or an NK_STRUCT_LITERAL for alloc T{...}
 typedef struct {
     NODE_HEADER;
-    SV    type_name;
-    Node *init;      // NULL or NK_STRUCT_LITERAL
+    TypeExpr *type_expr;
+    Node     *init;      // NULL or NK_STRUCT_LITERAL
 } AstAllocExpr;
 
 // free <expr>;

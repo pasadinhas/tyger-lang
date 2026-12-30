@@ -55,60 +55,47 @@ static Node *parse_alloc_expr(Parser *p);
 static Node *parse_free_stmt(Parser *p);
 
 // ---------------------------------------------------------------------------
-// Type name parsing: [mut] {? | &}* <identifier>
+// Type parsing
 //
-// `mut` is optional and always first — it means the referenced value is
-// mutable. Then zero or more prefix decorators (? for optional, & for
-// reference), then a base type identifier.
+//   type   := prefix '?'*
+//   prefix := '&' prefix | 'mut' prefix | IDENT
 //
-// Examples:  i64, ?i64, &Node, mut &Node, ?&Node, mut ?&Node
-//
-// The encoded SV passed to resolve_type uses the same syntax, e.g.:
-//   "?i64", "&Node", "?&Node", "mut &Node", "mut ?&Node"
+// Prefixes bind to what follows them and '?' applies to everything on its
+// left, so `&mut Node?` is OPTIONAL(REF(MUT(NAME Node))).
 // ---------------------------------------------------------------------------
 
-static bool parse_type_name(Parser *p, SV *out, const char *err_msg) {
-    // Optional leading 'mut'
-    bool has_mut = false;
-    if (parser_match(p, TK_MUT)) {
-        parser_eat(p);
-        has_mut = true;
-    }
+static TypeExpr *make_type_expr(Parser *p, TypeExprKind kind, Loc loc, TypeExpr *inner) {
+    TypeExpr *te = (TypeExpr *)arena_alloc(p->arena, sizeof(TypeExpr), alignof(TypeExpr));
+    te->kind  = kind;
+    te->loc   = loc;
+    te->name  = sv_from_parts(NULL, 0);
+    te->inner = inner;
+    return te;
+}
 
-    // Consume prefix decorators: ? and & in any combination
-    char prefix[16];
-    int  prefix_len = 0;
-    while (parser_match(p, TK_QUESTION) || parser_match(p, TK_AMPERSAND)) {
-        if (prefix_len >= (int)(sizeof(prefix) - 1)) {
-            snprintf(p->errbuf, sizeof(p->errbuf), "too many type decorators");
-            return false;
-        }
+static TypeExpr *parse_type_prefix(Parser *p, const char *err_msg) {
+    if (parser_match(p, TK_AMPERSAND) || parser_match(p, TK_MUT)) {
         Token *tok = parser_eat(p);
-        prefix[prefix_len++] = (tok->type == TK_QUESTION) ? '?' : '&';
+        TypeExpr *inner = parse_type_prefix(p, err_msg);
+        if (!inner) return NULL;
+        return make_type_expr(p, tok->type == TK_AMPERSAND ? TE_REF : TE_MUT, tok->loc, inner);
     }
 
-    Token *type_tok = parser_expect(p, TK_IDENTIFIER, err_msg);
-    if (!type_tok) return false;
+    Token *name_tok = parser_expect(p, TK_IDENTIFIER, err_msg);
+    if (!name_tok) return NULL;
+    TypeExpr *te = make_type_expr(p, TE_NAME, name_tok->loc, NULL);
+    te->name = name_tok->value;
+    return te;
+}
 
-    // Plain identifier with no decorators — return token SV directly
-    if (!has_mut && prefix_len == 0) {
-        *out = type_tok->value;
-        return true;
+static TypeExpr *parse_type(Parser *p, const char *err_msg) {
+    TypeExpr *te = parse_type_prefix(p, err_msg);
+    if (!te) return NULL;
+    while (parser_match(p, TK_QUESTION)) {
+        Token *q = parser_eat(p);
+        te = make_type_expr(p, TE_OPTIONAL, q->loc, te);
     }
-
-    // Build "mut prefixesTypeName"
-    size_t mut_extra = has_mut ? 4 : 0; // "mut "
-    size_t len = mut_extra + (size_t)prefix_len + type_tok->value.len;
-    char *buf = (char *)arena_alloc(p->arena, len + 1, 1);
-    size_t pos = 0;
-    if (has_mut) { memcpy(buf + pos, "mut ", 4); pos += 4; }
-    memcpy(buf + pos, prefix, (size_t)prefix_len); pos += (size_t)prefix_len;
-    memcpy(buf + pos, type_tok->value.data, type_tok->value.len);
-    pos += type_tok->value.len;
-    buf[pos] = '\0';
-
-    *out = sv_from_parts(buf, len);
-    return true;
+    return te;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,14 +140,13 @@ static bool parse_params(Parser *p, ParamList *out, bool is_extern, bool *out_va
 
         if (!parser_expect(p, TK_COLON, "expected ':' after parameter name")) return false;
 
-        SV type_name;
-        if (!parse_type_name(p, &type_name, "expected type name after ':'")) return false;
+        TypeExpr *type = parse_type(p, "expected type name after ':'");
+        if (!type) return false;
 
         Param param;
-        param.name      = name_tok->value;
-        param.type_name = type_name;
-        param.mutable_  = false; // parameters are never rebound; mut is on the type
-        param.loc       = name_tok->loc;
+        param.name = name_tok->value;
+        param.type = type;
+        param.loc  = name_tok->loc;
         da_push(out, param);
 
         if (parser_match(p, TK_COMMA)) {
@@ -198,7 +184,8 @@ static Node *parse_extern_function_decl(Parser *p) {
     if (!parse_params(p, &node->params, true, &node->is_variadic)) return NULL;
     if (!parser_expect(p, TK_ARROW, "expected '->' after parameter list")) return NULL;
 
-    if (!parse_type_name(p, &node->return_type_name, "expected return type")) return NULL;
+    node->return_type = parse_type(p, "expected return type");
+    if (!node->return_type) return NULL;
 
     if (!parser_expect(p, TK_SEMICOLON, "expected ';' after extern function declaration")) return NULL;
     return (Node *)node;
@@ -217,7 +204,8 @@ static Node *parse_function_decl(Parser *p) {
     if (!parse_params(p, &node->params, false, NULL)) return NULL;
     if (!parser_expect(p, TK_ARROW, "expected '->' after parameter list")) return NULL;
 
-    if (!parse_type_name(p, &node->return_type_name, "expected return type")) return NULL;
+    node->return_type = parse_type(p, "expected return type");
+    if (!node->return_type) return NULL;
 
     node->body = parse_block(p);
     if (!node->body) return NULL;
@@ -235,13 +223,15 @@ static Node *parse_var_decl(Parser *p) {
     if (!name_tok) return NULL;
 
     AstVarDecl *node = ast_alloc(p->arena, AstVarDecl, NK_VAR_DECL, decl_tok->loc);
-    node->name     = name_tok->value;
-    node->mutable_ = mutable_;
+    node->name      = name_tok->value;
+    node->mutable_  = mutable_;
+    node->type_expr = NULL;
 
     // Optional type hint: ': type'
     if (parser_match(p, TK_COLON)) {
         parser_eat(p);
-        if (!parse_type_name(p, &node->type_name, "expected type name after ':'")) return NULL;
+        node->type_expr = parse_type(p, "expected type name after ':'");
+        if (!node->type_expr) return NULL;
     }
 
     if (!parser_expect(p, TK_EQ, "expected '=' in variable declaration")) return NULL;
@@ -327,14 +317,14 @@ static Node *parse_struct_decl(Parser *p) {
         Token *field_name = parser_expect(p, TK_IDENTIFIER, "expected field name");
         if (!field_name) return NULL;
         if (!parser_expect(p, TK_COLON, "expected ':' after field name")) return NULL;
-        SV field_type_name;
-        if (!parse_type_name(p, &field_type_name, "expected field type")) return NULL;
+        TypeExpr *field_type = parse_type(p, "expected field type");
+        if (!field_type) return NULL;
         if (!parser_expect(p, TK_SEMICOLON, "expected ';' after field declaration")) return NULL;
 
         StructField f;
-        f.name      = field_name->value;
-        f.type_name = field_type_name;
-        f.loc       = field_name->loc;
+        f.name = field_name->value;
+        f.type = field_type;
+        f.loc  = field_name->loc;
         da_push(&node->fields, f);
     }
 
@@ -343,11 +333,14 @@ static Node *parse_struct_decl(Parser *p) {
 }
 
 // Name{field=expr, ...}
-static Node *parse_struct_literal(Parser *p, Token *name_tok) {
+// `mut_loc` is the location of a leading `mut`, or NULL for a plain literal.
+static Node *parse_struct_literal(Parser *p, Token *name_tok, const Loc *mut_loc) {
     parser_eat(p); // {
 
-    AstStructLiteral *node = ast_alloc(p->arena, AstStructLiteral, NK_STRUCT_LITERAL, name_tok->loc);
+    AstStructLiteral *node = ast_alloc(p->arena, AstStructLiteral, NK_STRUCT_LITERAL,
+                                       mut_loc ? *mut_loc : name_tok->loc);
     node->struct_name = name_tok->value;
+    node->mutable_    = mut_loc != NULL;
 
     bool trailing_comma = false;
     while (!parser_match(p, TK_RBRACE) && !parser_match(p, TK_EOF)) {
@@ -453,37 +446,29 @@ static Node *parse_assignment(Parser *p);
 static Node *parse_alloc_expr(Parser *p) {
     Token *alloc_tok = parser_eat(p); // alloc
 
-    SV type_name;
-    if (!parse_type_name(p, &type_name, "expected type name after 'alloc'")) return NULL;
+    TypeExpr *type_expr = parse_type(p, "expected type name after 'alloc'");
+    if (!type_expr) return NULL;
 
     AstAllocExpr *node = ast_alloc(p->arena, AstAllocExpr, NK_ALLOC_EXPR, alloc_tok->loc);
-    node->type_name = type_name;
+    node->type_expr = type_expr;
     node->init = NULL;
 
     // Optional struct literal initialiser: alloc T{field=expr, ...}
-    // We need to know the base type name (without decorators) to build the struct literal.
-    // Extract the bare identifier — it's the last segment of type_name after any & or ? prefixes.
+    // `alloc mut T{...}` is accepted too; alloc always yields &mut T anyway.
     if (parser_match(p, TK_LBRACE)) {
-        // Find the bare struct name: last non-decorator chars in type_name
-        SV bare = type_name;
-        for (size_t i = 0; i < type_name.len; i++) {
-            if (type_name.data[i] != '?' && type_name.data[i] != '&' &&
-                !(i < 4 && type_name.data[i] == 'm')) { // skip "mut "
-                bare = sv_from_parts(type_name.data + i, type_name.len - i);
-                break;
-            }
+        const TypeExpr *base = type_expr;
+        if (base->kind == TE_MUT) base = base->inner;
+        if (base->kind != TE_NAME) {
+            snprintf(p->errbuf, sizeof(p->errbuf),
+                     "[%u:%u:1] a struct initialiser needs a plain struct name after 'alloc'",
+                     type_expr->loc.line, type_expr->loc.col);
+            return NULL;
         }
-        // Strip "mut " prefix if present
-        if (bare.len > 4 && bare.data[0] == 'm' && bare.data[1] == 'u' &&
-            bare.data[2] == 't' && bare.data[3] == ' ')
-            bare = sv_from_parts(bare.data + 4, bare.len - 4);
-
-        // Use parse_struct_literal with a fake name token
         Token name_tok;
         name_tok.type  = TK_IDENTIFIER;
-        name_tok.value = bare;
-        name_tok.loc   = alloc_tok->loc;
-        node->init = parse_struct_literal(p, &name_tok);
+        name_tok.value = base->name;
+        name_tok.loc   = base->loc;
+        node->init = parse_struct_literal(p, &name_tok, NULL);
         if (!node->init) return NULL;
     }
 
@@ -508,11 +493,29 @@ static Node *parse_primary(Parser *p) {
             Token *t = parser_eat(p);
             // Identifier followed by '{' → struct literal
             if (parser_match(p, TK_LBRACE)) {
-                return parse_struct_literal(p, t);
+                return parse_struct_literal(p, t, NULL);
             }
             AstIdentifier *node = ast_alloc(p->arena, AstIdentifier, NK_IDENTIFIER, t->loc);
             node->name = t->value;
             return (Node *)node;
+        }
+        case TK_MUT: {
+            // mut Name{...} — a struct literal whose contents are writable
+            Token *mut_tok = parser_eat(p);
+            Token *name_tok = parser_expect(p, TK_IDENTIFIER,
+                                            "expected struct name after 'mut' in expression");
+            if (!name_tok) return NULL;
+            if (!parser_match(p, TK_LBRACE)) {
+                Token *got = parser_peek(p, 0);
+                snprintf(p->errbuf, sizeof(p->errbuf),
+                         "[%u:%u:%zu] 'mut' in an expression must start a struct literal "
+                         "(expected '{', got '%s')",
+                         got->loc.line, got->loc.col,
+                         got->value.len > 0 ? got->value.len : (size_t)1,
+                         token_type_name(got->type));
+                return NULL;
+            }
+            return parse_struct_literal(p, name_tok, &mut_tok->loc);
         }
         case TK_NUMBER: {
             Token *t = parser_eat(p);
@@ -622,13 +625,27 @@ static Node *parse_postfix(Parser *p) {
     return left;
 }
 
+// &<expr> — prefix address-of. Binds looser than postfix, so `&a.b` is `&(a.b)`.
+static Node *parse_unary(Parser *p) {
+    if (parser_match(p, TK_AMPERSAND)) {
+        Token *amp = parser_eat(p);
+        Node *operand = parse_unary(p);
+        if (!operand) return NULL;
+        AstAddrOf *node = ast_alloc(p->arena, AstAddrOf, NK_ADDR_OF, amp->loc);
+        node->expr     = operand;
+        node->writable = false;
+        return (Node *)node;
+    }
+    return parse_postfix(p);
+}
+
 static Node *parse_multiplicative(Parser *p) {
-    Node *left = parse_postfix(p);
+    Node *left = parse_unary(p);
     if (!left) return NULL;
 
     while (parser_match(p, TK_STAR) || parser_match(p, TK_SLASH) || parser_match(p, TK_PERCENT)) {
         Token *op = parser_eat(p);
-        Node *right = parse_postfix(p);
+        Node *right = parse_unary(p);
         if (!right) return NULL;
         AstBinaryExpr *node = ast_alloc(p->arena, AstBinaryExpr, NK_BINARY_EXPR, left->loc);
         node->left  = left;

@@ -245,17 +245,145 @@ static void test_struct_passed_to_function() {
     ));
 }
 
-static void test_struct_mut_param_modifies_original() {
+static void test_struct_mut_param_edits_own_copy() {
+    // A mut value parameter is the function's own copy; the caller's value
+    // is unchanged
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Point { x: f64; y: f64; }\n"
-        "fn zero_x(p: mut Point) -> i64 { return 0; }\n"
+        "fn zero_x(p: mut Point) -> f64 { p.x = 0.0; return p.x; }\n"
         "fn main() -> i32 {\n"
-        "  var p = Point{x=5.0, y=9.0};\n"
-        "  zero_x(p);\n"
+        "  let p = Point{x=5.0, y=9.0};\n"
+        "  printf(\"%g \", zero_x(p));\n"
         "  printf(\"%g %g\\n\", p.x, p.y);\n"
         "}\n",
-        "5 9\n"
+        "0 5 9\n"
+    ));
+}
+
+static void test_struct_copy_on_declaration() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Point { x: i64; y: i64; }\n"
+        "fn main() -> i32 {\n"
+        "  let a = mut Point{x=1, y=2};\n"
+        "  let b: mut Point = a;\n"
+        "  b.x = 9;\n"
+        "  printf(\"%lld %lld\\n\", a.x, b.x);\n"
+        "  return 0;\n"
+        "}\n",
+        "1 9\n"
+    ));
+}
+
+static void test_struct_copy_on_assignment() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Point { x: i64; y: i64; }\n"
+        "fn main() -> i32 {\n"
+        "  let a = mut Point{x=1, y=2};\n"
+        "  var b = Point{x=0, y=0};\n"
+        "  b = a;\n"
+        "  a.x = 50;\n"
+        "  printf(\"%lld %lld %lld\\n\", a.x, b.x, b.y);\n"
+        "  return 0;\n"
+        "}\n",
+        "50 1 2\n"
+    ));
+}
+
+static void test_struct_returned_by_value() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Point { x: i64; y: i64; }\n"
+        "fn make(x: i64) -> Point { let p = Point{x=x, y=x*2}; return p; }\n"
+        "fn main() -> i32 {\n"
+        "  let a = make(3);\n"
+        "  let b = make(5);\n"
+        "  printf(\"%lld %lld %lld %lld\\n\", a.x, a.y, b.x, b.y);\n"
+        "  return 0;\n"
+        "}\n",
+        "3 6 5 10\n"
+    ));
+}
+
+static void test_struct_field_slot_reassigned() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Point { x: i64; y: i64; }\n"
+        "struct Rect { origin: Point; size: Point; }\n"
+        "fn main() -> i32 {\n"
+        "  let r = mut Rect{origin=Point{x=0, y=0}, size=Point{x=1, y=1}};\n"
+        "  let s = Point{x=30, y=40};\n"
+        "  r.size = s;\n"
+        "  printf(\"%lld %lld %lld\\n\", r.origin.x, r.size.x, r.size.y);\n"
+        "  return 0;\n"
+        "}\n",
+        "0 30 40\n"
+    ));
+}
+
+static void test_write_through_mut_ref_param() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Point { x: i64; y: i64; }\n"
+        "fn move_right(p: &mut Point) -> i64 { p.x = p.x + 1; return 0; }\n"
+        "fn main() -> i32 {\n"
+        "  let p = mut Point{x=1, y=2};\n"
+        "  move_right(&p);\n"
+        "  move_right(&p);\n"
+        "  printf(\"%lld\\n\", p.x);\n"
+        "  return 0;\n"
+        "}\n",
+        "3\n"
+    ));
+}
+
+static void test_optional_struct_written_in_place() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Point { x: i64; y: i64; }\n"
+        "fn main() -> i32 {\n"
+        "  let o: mut Point? = Point{x=1, y=2};\n"
+        "  o!.y = 77;\n"
+        "  printf(\"%lld %lld\\n\", o!.x, o!.y);\n"
+        "  return 0;\n"
+        "}\n",
+        "1 77\n"
+    ));
+}
+
+static void test_optional_struct_is_a_copy() {
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Point { x: i64; y: i64; }\n"
+        "fn main() -> i32 {\n"
+        "  let p = mut Point{x=1, y=2};\n"
+        "  let o: Point? = p;\n"
+        "  p.x = 9;\n"
+        "  printf(\"%lld\\n\", o!.x);\n"
+        "  return 0;\n"
+        "}\n",
+        "1\n"
+    ));
+}
+
+static void test_reference_variable_rebinding() {
+    // Rebinding a reference variable must not write through the old reference
+    ASSERT(compile_and_run(
+        "extern fn printf(fmt: ptr, ...) -> i32;\n"
+        "struct Box { v: i64; }\n"
+        "fn main() -> i32 {\n"
+        "  let a = alloc Box{v = 1};\n"
+        "  let b = alloc Box{v = 2};\n"
+        "  var r: &Box = a;\n"
+        "  r = b;\n"
+        "  printf(\"%lld %lld %lld\\n\", a.v, b.v, r.v);\n"
+        "  free a;\n"
+        "  free b;\n"
+        "  return 0;\n"
+        "}\n",
+        "1 2 2\n"
     ));
 }
 
@@ -300,7 +428,7 @@ static void test_struct_field_write() {    ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Point { x: f64; y: f64; }\n"
         "fn main() -> i32 {\n"
-        "  var p = Point{x=1.0, y=2.0};\n"
+        "  var p = mut Point{x=1.0, y=2.0};\n"
         "  p.x = 99.0;\n"
         "  printf(\"%g %g\\n\", p.x, p.y);\n"
         "}\n",
@@ -313,7 +441,7 @@ static void test_struct_field_compound_assign() {
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Counter { n: i64; }\n"
         "fn main() -> i32 {\n"
-        "  var c = Counter{n=10};\n"
+        "  var c = mut Counter{n=10};\n"
         "  c.n += 5;\n"
         "  printf(\"%lld\\n\", c.n);\n"
         "}\n",
@@ -325,9 +453,9 @@ static void test_struct_chained_field_write() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Inner { v: i64; }\n"
-        "struct Outer { inner: Inner; }\n"
+        "struct Outer { inner: mut Inner; }\n"
         "fn main() -> i32 {\n"
-        "  var o = Outer{inner=Inner{v=1}};\n"
+        "  var o = mut Outer{inner=Inner{v=1}};\n"
         "  o.inner.v = 42;\n"
         "  printf(\"%lld\\n\", o.inner.v);\n"
         "}\n",
@@ -340,7 +468,7 @@ static void test_struct_multiple_field_writes() {
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "struct Point { x: f64; y: f64; }\n"
         "fn main() -> i32 {\n"
-        "  var p = Point{x=0.0, y=0.0};\n"
+        "  var p = mut Point{x=0.0, y=0.0};\n"
         "  p.x = 3.0;\n"
         "  p.y = 4.0;\n"
         "  printf(\"%g %g\\n\", p.x, p.y);\n"
@@ -354,7 +482,7 @@ static void test_unwrap_value_optional() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let x: ?i64 = 99;\n"
+        "  let x: i64? = 99;\n"
         "  printf(\"%lld\\n\", x!);\n"
         "  return 0;\n"
         "}\n",
@@ -367,7 +495,7 @@ static void test_unwrap_reassigned_optional() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  var x: ?i32 = none;\n"
+        "  var x: i32? = none;\n"
         "  x = 7;\n"
         "  printf(\"%d\\n\", x!);\n"
         "  return 0;\n"
@@ -408,11 +536,11 @@ static void test_alloc_free_round_trip() {
 static void test_linked_list_sum() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
-        "struct Node { value: i64; next: ?&Node; }\n"
-        "fn prepend(head: ?&Node, val: i64) -> mut &Node {\n"
+        "struct Node { value: i64; next: &Node?; }\n"
+        "fn prepend(head: &Node?, val: i64) -> &mut Node {\n"
         "  return alloc Node{value = val, next = head};\n"
         "}\n"
-        "fn sum(head: ?&Node) -> i64 {\n"
+        "fn sum(head: &Node?) -> i64 {\n"
         "  var total: i64 = 0;\n"
         "  var cur = head;\n"
         "  while cur != none {\n"
@@ -422,7 +550,7 @@ static void test_linked_list_sum() {
         "  return total;\n"
         "}\n"
         "fn main() -> i32 {\n"
-        "  var list: ?&Node = none;\n"
+        "  var list: &Node? = none;\n"
         "  list = prepend(list, 1);\n"
         "  list = prepend(list, 2);\n"
         "  list = prepend(list, 3);\n"
@@ -443,7 +571,7 @@ static void test_optional_none_literal_compiles() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  let x: ?i64 = none;\n"
+        "  let x: i64? = none;\n"
         "  printf(\"ok\\n\");\n"
         "  return 0;\n"
         "}\n",
@@ -456,7 +584,7 @@ static void test_optional_value_compiles() {
     ASSERT(compile_and_run(
         "extern fn printf(fmt: ptr, ...) -> i32;\n"
         "fn main() -> i32 {\n"
-        "  var x: ?i32 = 42;\n"
+        "  var x: i32? = 42;\n"
         "  x = none;\n"
         "  printf(\"ok\\n\");\n"
         "  return 0;\n"
@@ -488,11 +616,21 @@ int main(void) {
 
     printf("\n=== Struct tests ===\n");    RUN_TEST(test_struct_field_read);
     RUN_TEST(test_struct_passed_to_function);
-    RUN_TEST(test_struct_mut_param_modifies_original);
+    RUN_TEST(test_struct_mut_param_edits_own_copy);
     RUN_TEST(test_struct_field_write);
     RUN_TEST(test_struct_field_compound_assign);
     RUN_TEST(test_struct_chained_field_write);
     RUN_TEST(test_struct_multiple_field_writes);
+
+    printf("\n=== Value semantics and references ===\n");
+    RUN_TEST(test_struct_copy_on_declaration);
+    RUN_TEST(test_struct_copy_on_assignment);
+    RUN_TEST(test_struct_returned_by_value);
+    RUN_TEST(test_struct_field_slot_reassigned);
+    RUN_TEST(test_write_through_mut_ref_param);
+    RUN_TEST(test_optional_struct_written_in_place);
+    RUN_TEST(test_optional_struct_is_a_copy);
+    RUN_TEST(test_reference_variable_rebinding);
 
     printf("\n=== Optional types (T?) and none ===\n");
     RUN_TEST(test_optional_none_literal_compiles);

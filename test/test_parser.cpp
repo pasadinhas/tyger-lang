@@ -33,6 +33,11 @@ static const char *must_fail(const char *src) {
     return parse_result.error; // expected to be non-NULL
 }
 
+// Render a parsed type back to source syntax
+static const char *te(const TypeExpr *t) {
+    return type_expr_to_string(t, &g_arena);
+}
+
 // ---------------------------------------------------------------------------
 // Program structure
 // ---------------------------------------------------------------------------
@@ -57,7 +62,7 @@ static void test_var_decl_simple() {
     ASSERT_EQ(NK_VAR_DECL, decl->kind);
     ASSERT(sv_eq_cstr(decl->name, "x"));
     ASSERT(!decl->mutable_);
-    ASSERT_EQ(0u, decl->type_name.len); // no type hint
+    ASSERT_NULL(decl->type_expr); // no type hint
 
     AstNumericLiteral *init = (AstNumericLiteral *)decl->init;
     ASSERT_EQ(NK_NUMERIC_LITERAL, init->kind);
@@ -75,7 +80,7 @@ static void test_var_decl_with_type_hint() {
     AstProgram *p = must_parse("let x: i64 = 0;");
     ASSERT_NOT_NULL(p);
     AstVarDecl *decl = (AstVarDecl *)p->body.data[0];
-    ASSERT(sv_eq_cstr(decl->type_name, "i64"));
+    ASSERT_STR_EQ("i64", te(decl->type_expr));
 }
 
 // ---------------------------------------------------------------------------
@@ -188,10 +193,10 @@ static void test_function_decl() {
     AstFunctionDecl *fn = (AstFunctionDecl *)p->body.data[0];
     ASSERT_EQ(NK_FUNCTION_DECL, fn->kind);
     ASSERT(sv_eq_cstr(fn->name, "add"));
-    ASSERT(sv_eq_cstr(fn->return_type_name, "i64"));
+    ASSERT_STR_EQ("i64", te(fn->return_type));
     ASSERT_EQ(2u, fn->params.len);
     ASSERT(sv_eq_cstr(fn->params.data[0].name, "a"));
-    ASSERT(sv_eq_cstr(fn->params.data[0].type_name, "i64"));
+    ASSERT_STR_EQ("i64", te(fn->params.data[0].type));
     ASSERT(sv_eq_cstr(fn->params.data[1].name, "b"));
 
     AstBlock *body = (AstBlock *)fn->body;
@@ -217,7 +222,7 @@ static void test_extern_function_decl() {
     AstExternFunctionDecl *fn = (AstExternFunctionDecl *)p->body.data[0];
     ASSERT_EQ(NK_EXTERN_FUNCTION_DECL, fn->kind);
     ASSERT(sv_eq_cstr(fn->name, "puts"));
-    ASSERT(sv_eq_cstr(fn->return_type_name, "i32"));
+    ASSERT_STR_EQ("i32", te(fn->return_type));
     ASSERT_EQ(1u, fn->params.len);
     ASSERT(!fn->is_variadic);
 }
@@ -335,9 +340,9 @@ static void test_struct_decl() {
     ASSERT(sv_eq_cstr(s->name, "Point"));
     ASSERT_EQ(2u, s->fields.len);
     ASSERT(sv_eq_cstr(s->fields.data[0].name, "x"));
-    ASSERT(sv_eq_cstr(s->fields.data[0].type_name, "f32"));
+    ASSERT_STR_EQ("f32", te(s->fields.data[0].type));
     ASSERT(sv_eq_cstr(s->fields.data[1].name, "y"));
-    ASSERT(sv_eq_cstr(s->fields.data[1].type_name, "f32"));
+    ASSERT_STR_EQ("f32", te(s->fields.data[1].type));
 }
 
 static void test_struct_decl_empty() {
@@ -409,15 +414,101 @@ static void test_mut_param() {
     AstFunctionDecl *fn = (AstFunctionDecl *)p->body.data[0];
     ASSERT_EQ(1u, fn->params.len);
     ASSERT(sv_eq_cstr(fn->params.data[0].name, "p"));
-    // mut is now part of the type name, not the param's mutable_ flag
-    ASSERT(sv_eq_cstr(fn->params.data[0].type_name, "mut Point"));
+    // mut is part of the parameter type
+    ASSERT_STR_EQ("mut Point", te(fn->params.data[0].type));
 }
 
 static void test_non_mut_param() {
     AstProgram *p = must_parse("fn f(p: Point) -> i64 { return 0; }");
     ASSERT_NOT_NULL(p);
     AstFunctionDecl *fn = (AstFunctionDecl *)p->body.data[0];
-    ASSERT(!fn->params.data[0].mutable_);
+    ASSERT_STR_EQ("Point", te(fn->params.data[0].type));
+}
+
+// ---------------------------------------------------------------------------
+// Type syntax: prefixes bind to what follows, '?' to everything on its left
+// ---------------------------------------------------------------------------
+
+static TypeExpr *param_type(const char *src) {
+    AstProgram *p = must_parse(src);
+    if (!p) return NULL;
+    return ((AstFunctionDecl *)p->body.data[0])->params.data[0].type;
+}
+
+static void test_type_optional_ref_mut() {
+    TypeExpr *t = param_type("fn f(n: &mut Node?) -> i64 { return 0; }");
+    ASSERT_NOT_NULL(t);
+    ASSERT_EQ(TE_OPTIONAL, t->kind);
+    ASSERT_EQ(TE_REF, t->inner->kind);
+    ASSERT_EQ(TE_MUT, t->inner->inner->kind);
+    ASSERT_EQ(TE_NAME, t->inner->inner->inner->kind);
+    ASSERT(sv_eq_cstr(t->inner->inner->inner->name, "Node"));
+    ASSERT_STR_EQ("&mut Node?", te(t));
+}
+
+static void test_type_mut_optional_value() {
+    TypeExpr *t = param_type("fn f(p: mut Point?) -> i64 { return 0; }");
+    ASSERT_NOT_NULL(t);
+    ASSERT_EQ(TE_OPTIONAL, t->kind);
+    ASSERT_EQ(TE_MUT, t->inner->kind);
+    ASSERT_STR_EQ("mut Point?", te(t));
+}
+
+static void test_type_nested_optional() {
+    TypeExpr *t = param_type("fn f(x: i64??) -> i64 { return 0; }");
+    ASSERT_NOT_NULL(t);
+    ASSERT_EQ(TE_OPTIONAL, t->kind);
+    ASSERT_EQ(TE_OPTIONAL, t->inner->kind);
+    ASSERT_STR_EQ("i64??", te(t));
+}
+
+static void test_type_in_return_and_field() {
+    AstProgram *p = must_parse(
+        "struct Node { next: &mut Node?; }\n"
+        "fn f() -> &Node? { return none; }\n");
+    ASSERT_NOT_NULL(p);
+    AstStructDecl *s = (AstStructDecl *)p->body.data[0];
+    ASSERT_STR_EQ("&mut Node?", te(s->fields.data[0].type));
+    AstFunctionDecl *fn = (AstFunctionDecl *)p->body.data[1];
+    ASSERT_STR_EQ("&Node?", te(fn->return_type));
+}
+
+static void test_error_prefix_optional_rejected() {
+    // The old prefix form ?T is no longer valid
+    ASSERT_NOT_NULL(must_fail("let x: ?i64 = 1;"));
+}
+
+// ---------------------------------------------------------------------------
+// mut struct literals and address-of
+// ---------------------------------------------------------------------------
+
+static void test_mut_struct_literal() {
+    AstProgram *p = must_parse("let p = mut Point{x=1, y=2};");
+    ASSERT_NOT_NULL(p);
+    AstStructLiteral *lit = (AstStructLiteral *)((AstVarDecl *)p->body.data[0])->init;
+    ASSERT_EQ(NK_STRUCT_LITERAL, lit->kind);
+    ASSERT(lit->mutable_);
+    ASSERT(sv_eq_cstr(lit->struct_name, "Point"));
+}
+
+static void test_plain_struct_literal_not_mut() {
+    AstProgram *p = must_parse("let p = Point{x=1, y=2};");
+    ASSERT_NOT_NULL(p);
+    AstStructLiteral *lit = (AstStructLiteral *)((AstVarDecl *)p->body.data[0])->init;
+    ASSERT(!lit->mutable_);
+}
+
+static void test_error_mut_without_struct_literal() {
+    ASSERT_NOT_NULL(must_fail("let x = mut y;"));
+}
+
+static void test_addr_of() {
+    AstProgram *p = must_parse("let r = &a.b;");
+    ASSERT_NOT_NULL(p);
+    Node *init = ((AstVarDecl *)p->body.data[0])->init;
+    ASSERT_EQ(NK_ADDR_OF, init->kind);
+    // & binds looser than postfix: &(a.b)
+    ASSERT_EQ(NK_FIELD_ACCESS, ((AstAddrOf *)init)->expr->kind);
 }
 
 // ---------------------------------------------------------------------------
@@ -603,6 +694,19 @@ int main(void) {
     printf("\n=== Mut parameter ===\n");
     RUN_TEST(test_mut_param);
     RUN_TEST(test_non_mut_param);
+
+    printf("\n=== Type syntax ===\n");
+    RUN_TEST(test_type_optional_ref_mut);
+    RUN_TEST(test_type_mut_optional_value);
+    RUN_TEST(test_type_nested_optional);
+    RUN_TEST(test_type_in_return_and_field);
+    RUN_TEST(test_error_prefix_optional_rejected);
+
+    printf("\n=== mut struct literals and address-of ===\n");
+    RUN_TEST(test_mut_struct_literal);
+    RUN_TEST(test_plain_struct_literal_not_mut);
+    RUN_TEST(test_error_mut_without_struct_literal);
+    RUN_TEST(test_addr_of);
 
     printf("\n=== Float literal ===\n");
     RUN_TEST(test_float_literal_parsed);

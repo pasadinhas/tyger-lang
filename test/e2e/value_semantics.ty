@@ -1,0 +1,62 @@
+extern fn printf(fmt: ptr, ...) -> i32;
+
+struct Point { x: i64; y: i64; }
+struct Rect { origin: mut Point; size: Point; }
+struct Node { value: i64; next: &mut Node?; }
+
+fn make() -> Point { return Point{x = 7, y = 8}; }
+
+fn bump(p: mut Point) -> i64 {
+  p.x = p.x + 100;
+  return p.x;
+}
+
+fn move_right(p: &mut Point) -> i64 {
+  p.x = p.x + 1;
+  return 0;
+}
+
+fn prepend(head: &mut Node?, val: i64) -> &mut Node {
+  return alloc Node{value = val, next = head};
+}
+
+fn sum(head: &Node?) -> i64 {
+  var total: i64 = 0;
+  var cur = head;
+  while cur != none {
+    total = total + cur!.value;
+    cur = cur!.next;
+  }
+  return total;
+}
+
+fn main() -> i32 {
+  var a = mut Point{x = 1, y = 2};
+  var b = a;
+  a.x = 50;
+  printf("copy: a.x=%lld b.x=%lld\n", a.x, b.x);
+
+  b = make();
+  printf("returned: %lld %lld\n", b.x, b.y);
+
+  printf("bump returns %lld, a.x still %lld\n", bump(a), a.x);
+
+  move_right(&a);
+  printf("through &mut: %lld\n", a.x);
+
+  var r: mut Rect = Rect{origin = Point{x = 0, y = 0}, size = Point{x = 3, y = 4}};
+  r.origin.x = 9;
+  r.size = Point{x = 30, y = 40};
+  printf("rect: %lld %lld %lld\n", r.origin.x, r.size.x, r.size.y);
+
+  var o: mut Point? = Point{x = 1, y = 1};
+  o!.y = 77;
+  printf("optional in place: %lld\n", o!.y);
+
+  var list: &mut Node? = none;
+  list = prepend(list, 1);
+  list = prepend(list, 2);
+  list!.next!.value = 10;
+  printf("list sum: %lld\n", sum(list));
+  return 0;
+}

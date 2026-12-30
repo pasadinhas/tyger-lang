@@ -6,22 +6,22 @@ struct Point {
 }
 
 struct Rect {
-  origin: Point;
-  size: Point;
+  origin: mut Point;
+  size: mut Point;
 }
 
 fn main() -> i32 {
-  var p = Point{x=1.0, y=2.0};
+  let p = mut Point{x=1.0, y=2.0};
   p.x = 10.0;
   p.y = 20.0;
   printf("(%g, %g)\n", p.x, p.y);
 
-  var c = Point{x=5.0, y=5.0};
+  let c: mut Point = Point{x=5.0, y=5.0};
   c.x += 3.0;
   c.y -= 1.0;
   printf("(%g, %g)\n", c.x, c.y);
 
-  var r = Rect{origin=Point{x=0.0, y=0.0}, size=Point{x=100.0, y=200.0}};
+  let r = mut Rect{origin=Point{x=0.0, y=0.0}, size=Point{x=100.0, y=200.0}};
   r.origin.x = 50.0;
   r.size.y = 300.0;
   printf("(%g, %g) (%g, %g)\n", r.origin.x, r.origin.y, r.size.x, r.size.y);

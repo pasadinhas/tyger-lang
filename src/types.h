@@ -30,9 +30,8 @@ typedef enum {
     // inner points to the wrapped type.
     TY_OPTIONAL,
 
-    // Reference type — &T means a heap-allocated reference to T.
-    // mut is tracked on the binding, not the type kind.
-    // inner points to the referenced type.
+    // Reference type — &T. inner points to the referenced type; &mut T is a
+    // reference to a mut struct.
     TY_REF,
 
     TY_COUNT, // must remain last
@@ -76,16 +75,17 @@ typedef struct Type {
             bool      variadic;
         } ext_function;
         struct {
-            SV                  name;
-            StructTypeFieldList fields;
-            bool                mutable_; // true if declared as mut Point
+            SV                   name;
+            StructTypeFieldList *fields;   // shared by the mut and non-mut variants
+            bool                 mutable_; // true for `mut Point`: contents are writable
         } struct_;
         struct {
             struct Type *inner; // the wrapped type T in T?
         } optional;
         struct {
-            struct Type *inner;   // the referenced type T in &T
-            bool         mutable_; // true if declared as mut &T
+            // the referenced type T in &T. Writability lives on the referenced
+            // type: &mut Point is ref(inner = mut Point).
+            struct Type *inner;
         } ref;
     };
 } Type;
@@ -150,14 +150,32 @@ Type *make_function_type(Arena *arena, TypeList params, BoolList mut_params, Typ
 // Allocate an external function type from the arena.
 Type *make_ext_function_type(Arena *arena, TypeList params, Type *ret, bool variadic);
 
-// Allocate a struct type from the arena.
+// Allocate a struct type from the arena. The field list is copied into a new
+// arena-owned list that later mut/non-mut variants share.
 Type *make_struct_type(Arena *arena, SV name, StructTypeFieldList fields, bool mutable_);
 
-// Allocate an optional type ?T from the arena.
+// Return the variant of a struct type with the given mutability. The variant
+// shares the field list, so it stays correct while fields are still being added.
+Type *struct_with_mutability(Arena *arena, Type *struct_type, bool mutable_);
+
+// Allocate an optional type T? from the arena.
 Type *make_optional_type(Arena *arena, Type *inner);
 
-// Allocate a reference type &T or mut &T from the arena.
-Type *make_ref_type(Arena *arena, Type *inner, bool mutable_);
+// Allocate a reference type &T from the arena. For &mut T, pass a mut struct as inner.
+Type *make_ref_type(Arena *arena, Type *inner);
+
+// True if the contents of a value of this type can be written in place:
+// a `mut` struct, or a reference to one.
+bool type_contents_writable(const Type *type);
+
+// Remove write access reachable through this type: mut structs become
+// non-mut, inside references and optionals too. Used when a value is reached
+// through a path that isn't writable.
+Type *type_readonly(Arena *arena, Type *type);
+
+// Remove `mut` from struct values (also inside optionals), leaving references
+// untouched. Used when a copied value gets an inferred type.
+Type *type_strip_value_mut(Arena *arena, Type *type);
 
 // Look up a field by name in a struct type. Returns the field index, or -1 if not found.
 int struct_field_index(const Type *struct_type, SV field_name);
