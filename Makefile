@@ -10,8 +10,14 @@ LLVM_CXXFLAGS := $(shell $(LLVM_CONFIG) --cxxflags)
 LLVM_LDFLAGS  := $(shell $(LLVM_CONFIG) --ldflags)
 LLVM_LIBS     := $(shell $(LLVM_CONFIG) --libs core irreader bitwriter native)
 
-CXXFLAGS := -Wall -Wextra -Wno-missing-field-initializers -g $(LLVM_CXXFLAGS)
-LDFLAGS  := $(LLVM_LDFLAGS) $(LLVM_LIBS)
+# On macOS, pass the installed SDK explicitly. Homebrew's clang config files can
+# point at an SDK version that isn't installed, which leaves no system headers.
+ifeq ($(shell uname),Darwin)
+SYSROOT_FLAGS := -isysroot $(shell xcrun --show-sdk-path)
+endif
+
+CXXFLAGS := -Wall -Wextra -Wno-missing-field-initializers -g $(SYSROOT_FLAGS) $(LLVM_CXXFLAGS)
+LDFLAGS  := $(SYSROOT_FLAGS) $(LLVM_LDFLAGS) $(LLVM_LIBS)
 
 SRC_DIR  := src
 TEST_DIR := test
