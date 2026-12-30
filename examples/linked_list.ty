@@ -66,6 +66,46 @@ fn print_list(head: &Node?) -> i32 {
   return 0;
 }
 
+// --- Merge sort --------------------------------------------------------------
+// Sorts by relinking the existing nodes: nothing is allocated or freed.
+
+// Cut the list after its middle node and return the second half.
+// Uses a slow and a fast cursor: when fast reaches the end, slow is halfway.
+fn split(head: &mut Node) -> &mut Node? {
+  var slow = head;
+  var fast = head;
+  while fast.next != none {
+    let next = fast.next!;
+    if next.next == none break;
+    fast = next.next!;
+    slow = slow.next!;
+  }
+  let second = slow.next;
+  slow.next = none;
+  return second;
+}
+
+// Merge two sorted lists into one sorted list.
+// Uses <= so equal values keep their original order (a stable sort).
+fn merge(a: &mut Node?, b: &mut Node?) -> &mut Node? {
+  if a == none return b;
+  if b == none return a;
+  if a!.value <= b!.value {
+    a!.next = merge(a!.next, b);
+    return a;
+  }
+  b!.next = merge(a, b!.next);
+  return b;
+}
+
+fn merge_sort(head: &mut Node?) -> &mut Node? {
+  if head == none return head;
+  let first = head!;
+  if first.next == none return head;
+  let second = split(first);
+  return merge(merge_sort(first), merge_sort(second));
+}
+
 fn free_list(head: &Node?) -> i32 {
   var cur = head;
   while cur != none {
@@ -78,18 +118,22 @@ fn free_list(head: &Node?) -> i32 {
 
 fn main() -> i32 {
   var list: &mut Node? = none;
-  list = prepend(list, 1);
-  list = prepend(list, 2);
-  list = prepend(list, 3);
-  list = prepend(list, 4);
-  list = prepend(list, 5);
   list = prepend(list, 6);
+  list = prepend(list, 4);
   list = prepend(list, 7);
-  list = prepend(list, 8);
+  list = prepend(list, 3);
   list = prepend(list, 9);
+  list = prepend(list, 1);
+  list = prepend(list, 8);
+  list = prepend(list, 2);
+  list = prepend(list, 5);
 
   print_list(list);
   printf("sum = %lld\n", sum(list));
+
+  list = merge_sort(list);
+  printf("sorted: ");
+  print_list(list);
 
   let ll = make_linked_list();
   var n = 1;
